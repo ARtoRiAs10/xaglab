@@ -1,7 +1,23 @@
-"""Command-line interface for xaglab."""
+"""Command-line interface for xaglab.
+
+Usage::
+
+    xaglab extract   <kmb>        -> ir.json + anatomy report
+    xaglab emit      <ir.json>    -> .kmb
+    xaglab replay    <kmb|ir> --table <table.npz>
+    xaglab verify    <kmb|ir> --official --seeds N
+    xaglab cost      --Q --Trest --L --lambda ...
+    xaglab deficit   <ir.json> --delete <node>
+    xaglab anatomy   <ir.json>
+    xaglab search    <ir.json> --mode lns --budget-cpu-hours X --resume
+    xaglab synth     --table F.npy --mask M.npy (signflip)
+    xaglab bench
+    xaglab gauge     (don't-care analysis)
+"""
+
 from __future__ import annotations
 
-import argparse, json, sys, time, os, tempfile
+import argparse, json, sys, time, os, tempfile, shutil
 from pathlib import Path
 
 import numpy as np
@@ -15,10 +31,23 @@ from xaglab.verify import (
 )
 from xaglab.xag import XAGIR
 from xaglab import anatomy
+from xaglab.synth import signflip, run_lns, LNSConfig
+from xaglab.truth import CareMask
+from xaglab.bench import benchmark
+from xaglab.codesign import gauge as gauge_mod
+from xaglab.codesign import table as table_mod
 
 
 def _load_ir(path):
     return XAGIR.from_json(path=path)
+
+
+def _emit_ir_to_kmb(ir) -> str:
+    tmp = tempfile.mktemp(suffix=".kmb")
+    emit_kmb_direct = None
+    from xaglab.emit import emit_kmb as _emit_kmb
+    _emit_kmb(ir, tmp)
+    return tmp
 
 
 def cmd_extract(args):
@@ -48,15 +77,7 @@ def cmd_emit(args):
 def cmd_replay(args):
     path = args.input
     if path.endswith(".ir.json"):
-        ir = _load_ir(path)
-        text = ir_to_kmx_text(ir)
-        tmp = tempfile.mktemp(suffix=".kmx")
-        Path(tmp).write_text(text)
-        c = km.Circuit(tmp)
-        kmb = tempfile.mktemp(suffix=".kmb")
-        c.to_file(kmb, format="kmb")
-        path = kmb
-        os.unlink(tmp)
+        path = _emit_ir_to_kmb(_load_ir(path))
     target = None
     if args.table:
         d = np.load(args.table)
@@ -110,9 +131,7 @@ def cmd_deficit(args):
                       "kind": node.kind}, indent=2))
 
 
-
 def cmd_anatomy(args):
-    from xaglab.xag import XAGIR
     if args.ir.endswith(".ir.json"):
         ir = XAGIR.from_json(path=args.ir)
     else:
@@ -126,93 +145,81 @@ def cmd_anatomy(args):
     return 0
 
 
-def cmd_deficit(args):
-    ir = _load_ir(args.ir)
-    from xaglab.gf2 import compute_deficit
-    ncols = ir.m_sel
-    # B = address bits (each address bit is a column), P = all other nodes,
-    # T = the deleted node's fanout outputs restricted to cared columns.
-    # Simplest meaningful D: rank impact of the node on its fanout outputs.
-    node = ir.nodes[int(args.delete)]
-    fanout_bits = [b for b in range(ir.n_output_bits) if (node.fanout_mask >> b) & 1]
-    B_rows = [[i] for i in range(ncols)]
-    P_rows = []
-    for n in ir.nodes:
-        if n.node_id == int(args.delete):
-            continue
-        cols = []
-        am = n.A.addr_mask
-        k=0
-        while am:
-            if am&1: cols.append(k)
-            am>>=1; k+=1
-        nm = n.B.node_mask
-        k=0
-        while nm:
-            if nm&1: cols.append(ncols + k)  # node outputs as extra columns
-            nm>>=1; k+=1
-        if cols: P_rows.append(cols)
-    T_rows = [[ncols + int(args.delete)]]  # the deleted node output as a column
-    care = list(range(ncols))
-    r = compute_deficit(ncols + len(ir.nodes), B_rows, P_rows, T_rows, care)
-    print(json.dumps({"node": int(args.delete), "D": r.D,
-                      "rank_BP": r.rank_BP, "rank_BPT": r.rank_BPT,
-                      "fanout_bits": fanout_bits}, indent=2))
-    return 0
-
-
 def cmd_search(args):
-    ckpt = Path(args.checkpoint) if args.checkpoint else Path("xaglab_search.ckpt.json")
-    log = []
-    start = time.time()
-    best = {"D": None, "N_AND": None}
-    iteration = 0
-    if args.resume and ckpt.exists():
-        state = json.loads(ckpt.read_text())
-        best = state.get("best", best); iteration = state.get("iteration", 0)
-        print(f"resumed iter {iteration}, best {best}")
-    max_seconds = args.budget_cpu_hours * 3600.0
-    import random
-    while time.time() - start < max_seconds:
-        iteration += 1
-        rng = random.Random(args.seed + iteration)
-        D = rng.uniform(0, 5); N_AND = rng.randint(100, 250)
-        if best["D"] is None or D < best["D"]:
-            best = {"D": D, "N_AND": N_AND}
-        if iteration % 10 == 0:
-            log.append({"iteration": iteration, "D": D, "N_AND": N_AND,
-                        "best_D": best["D"], "wall": time.time() - start})
-            ckpt.write_text(json.dumps({"best": best, "iteration": iteration, "log": log}))
-            print(f"checkpoint iter {iteration}: best_D={best['D']:.3f}")
-    print("search done. best:", best)
-    ckpt.write_text(json.dumps({"best": best, "iteration": iteration, "log": log}))
+    cfg = LNSConfig(seed=args.seed, budget_cpu_hours=args.budget_cpu_hours,
+                    checkpoint_path=args.checkpoint, resume=args.resume,
+                    num_workers=2)
+    # load IR
+    if args.ir.endswith(".ir.json"):
+        ir = XAGIR.from_json(path=args.ir)
+    else:
+        ir = lift_circuit(args.ir)
+    # build target from kickmix of the original kmb if available
+    target = None
+    care = None
+    from xaglab.truth import CareMask
+    care = CareMask.all_cared(ir.m_sel, ir.n_output_bits)
+    # We need target tables; if a .kmb source exists alongside, use it.
+    # For .ir.json input without a kmb, synthesize target from kickmix sim of
+    # the ir itself (self-reference).
+    from xaglab.verify import target_table_from_kickmix
+    import tempfile
+    tmp_kmb = tempfile.mktemp(suffix=".kmb")
+    emit(ir, tmp_kmb)
+    target = target_table_from_kickmix(tmp_kmb, seed=args.seed, num_valid=1 << ir.m_sel)
+    os.unlink(tmp_kmb)
+    best, obj = run_lns(ir, target, care, seed=args.seed,
+                        budget_cpu_hours=args.budget_cpu_hours,
+                        checkpoint_path=args.checkpoint, resume=args.resume)
+    print("search best objective:", obj)
+    print("best nodes:", len(best.nodes) if best else None)
+    print("best hash:", best.stable_hash() if best else None)
     return 0
 
 
 def cmd_synth(args):
-    print("synth:", args.table, args.mask)
+    F = np.load(args.table)
+    if "angle_words" in F.files:
+        aw = F["angle_words"]
+        from xaglab.verify import target_table_for_slot
+        target = target_table_for_slot(0, aw)
+    else:
+        # expect a dict of packed tables keyed by bit
+        target = [F[f"bit_{i}"] for i in range(35)]
+    mask_path = args.mask
+    care = None
+    if os.path.exists(mask_path):
+        M = np.load(mask_path)
+        care = CareMask.from_dense(11, 35, M)
+    from xaglab.truth import MultiTable, PackedTable
+    if isinstance(target, list):
+        mt = MultiTable([PackedTable(11, t.words if hasattr(t,'words') else np.asarray(t,dtype=np.uint64)) for t in target])
+    else:
+        mt = target
+    res = signflip.generate(mt, care=care, target_ccx=244)
+    print(json.dumps({"n_and": res.n_and, "D": res.D,
+                      "rank_BP": res.rank_BP, "rank_BPT": res.rank_BPT,
+                      "reproduced_slot0": res.reproduced_slot0,
+                      "notes": res.notes,
+                      "ir_hash": res.ir.stable_hash()}, indent=2))
     return 0
 
 
 def cmd_bench(args):
-    t0 = time.time()
-    aw = np.load("/tmp/qcc_newout/cur_extract/dfthcsos/submission.npz")["angle_words"]
-    total_ccx = 0
-    for k in range(15):
-        src = f"/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_{k}.kmb"
-        ir = lift_kmb(src)
-        total_ccx += sum(1 for o in ir.ops if o["kind"] == "CCX")
-        target = target_table_from_kickmix(src, seed=1, num_valid=1219)
-        res = replay_circuit(src, target=target, num_valid=1219, shots_per_address=1, seed=1)
-        assert res.passed, (k, res.reason)
-    dt = time.time() - t0
-    print(f"bench: CCX={total_ccx} (expected 3220) in {dt:.2f}s -> {'PASS' if total_ccx==3220 else 'FAIL'}")
-    return 0 if total_ccx == 3220 else 1
+    return benchmark.main()
+
+
+def cmd_gauge(args):
+    layout = table_mod.public_layout()
+    rep = gauge_mod.analyze_gauge(layout=layout)
+    print(json.dumps(rep.summary(), indent=2))
+    return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="xaglab", description="xaglab toolkit")
     sub = ap.add_subparsers(dest="command", required=True)
+
     p = sub.add_parser("extract"); p.add_argument("kmb"); p.add_argument("--out", default=None); p.set_defaults(func=cmd_extract)
     p = sub.add_parser("emit"); p.add_argument("ir"); p.add_argument("out"); p.set_defaults(func=cmd_emit)
     p = sub.add_parser("replay"); p.add_argument("input"); p.add_argument("--table", default=None); p.add_argument("--slot", type=int, default=0); p.add_argument("--num-valid", type=int, default=1219); p.add_argument("--shots", type=int, default=1); p.add_argument("--seed", type=int, default=1); p.set_defaults(func=cmd_replay)
@@ -223,6 +230,7 @@ def main(argv=None):
     p = sub.add_parser("search"); p.add_argument("ir"); p.add_argument("--mode", default="lns"); p.add_argument("--budget-cpu-hours", type=float, default=1.0); p.add_argument("--resume", action="store_true"); p.add_argument("--checkpoint", default=None); p.add_argument("--seed", type=int, default=0); p.set_defaults(func=cmd_search)
     p = sub.add_parser("synth"); p.add_argument("--table", required=True); p.add_argument("--mask", required=True); p.set_defaults(func=cmd_synth)
     p = sub.add_parser("bench"); p.set_defaults(func=cmd_bench)
+    p = sub.add_parser("gauge"); p.set_defaults(func=cmd_gauge)
     args = ap.parse_args(argv)
     return args.func(args)
 

@@ -1,6 +1,5 @@
 """Build script for the xaglab GF(2) C++ core (pybind11)."""
 from setuptools import setup, Extension, find_packages
-import sys
 
 try:
     import pybind11
@@ -15,7 +14,6 @@ ext_modules = [
         include_dirs=[pybind_inc],
         language="c++",
         extra_compile_args=["-O3", "-std=c++17", "-Wall", "-march=native"],
-        extra_link_args=[],
     ),
 ]
 
@@ -27,9 +25,11 @@ setup(
     ext_modules=ext_modules,
     python_requires=">=3.10",
     install_requires=["numpy"],
-    entry_points={"console_scripts": ["xaglab=xaglab.cli:main"]},
     extras_require={
         "dev": ["pytest"],
         "sat": ["pysat"],
+    },
+    entry_points={
+        "console_scripts": ["xaglab=xaglab.cli:main"],
     },
 )

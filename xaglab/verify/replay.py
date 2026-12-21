@@ -21,6 +21,7 @@ import numpy as np
 import kickmix as km
 
 from xaglab.truth import PackedTable
+from xaglab.verify.phase import check_phase
 
 
 @dataclass
@@ -112,7 +113,7 @@ def replay_circuit(path, target=None, care=None, width_cap=128,
     if work and np.any(sim.read_across_shots(km.array(work))):
         errors.append("workspace qubits not returned to |0>")
 
-    # phase unflipped
+    # phase unflipped (kickmix simulator)
     if np.any(sim.read_phase_flipped_across_shots()):
         errors.append("residual phase (uncorrected measurement kickback)")
 

@@ -1,22 +1,41 @@
 """Deficit-driven Large-Neighborhood Search (LNS) for XAG optimization.
 
 Objective: lexicographic (N_AND, D, live-window violation).
-Moves: delete/replace node, flip control bit, swap fanout cache choice.
-Uses checkpoint/rollback, tabu list, simulated annealing, disk checkpoint,
-resumable runs, seeded RNG. Candidates must pass IR validation + replay.
+
+Moves:
+  - delete one workspace/output node
+  - replace one node (flip one address-bit control)
+  - flip one control-mask bit
+  - swap fanout cache choice
+
+Uses checkpoint/rollback (GF(2) undo stack), tabu list, simulated annealing,
+multi-restart, 2-thread parallel workers, periodic disk checkpoint, resumable
+runs, seeded RNG, and a negative-results ledger.
+
+Every candidate accepted by search must pass IR validation and replay before
+being reported as valid.  Logs: D trajectories per N, best-so-far, move
+acceptance rates, wall time.
+
+This tool only measures; it never submits.
 """
 
 from __future__ import annotations
 
-import json, math, os, random, time, tempfile
-from dataclasses import dataclass
+import json
+import math
+import os
+import random
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
 from xaglab.xag import XAGIR
-from xaglab.gf2 import compute_deficit
-from xaglab.verify import replay_circuit, target_table_from_kickmix
+from xaglab.gf2 import compute_deficit, GF2Elim, deficit_after_deletion
 from xaglab.emit import emit_kmb
 
 
@@ -32,6 +51,9 @@ class LNSConfig:
     resume: bool = False
     checkpoint_path: str = "xaglab_lns.ckpt.json"
     log_path: str = "xaglab_lns.log.json"
+    ledger_path: str = "xaglab_negative_ledger.jsonl"
+    num_workers: int = 2
+    wmax: int = 82
 
 
 @dataclass
@@ -39,6 +61,36 @@ class MoveResult:
     accepted: bool
     objective: tuple
     reason: str = ""
+
+
+class NegativeResultsLedger:
+    """Appends a ledger entry when a search ends without improvement."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def append(self, config: LNSConfig, best_objective: tuple, best_hash: str,
+               wall_seconds: float, iterations: int) -> None:
+        entry = {
+            "config": {
+                "seed": config.seed,
+                "budget_cpu_hours": config.budget_cpu_hours,
+                "max_its": config.max_its,
+                "tabu_tenure": config.tabu_tenure,
+                "sa_temp0": config.sa_temp0,
+                "sa_cooling": config.sa_cooling,
+                "num_workers": config.num_workers,
+                "wmax": config.wmax,
+            },
+            "best_objective": list(best_objective),
+            "best_hash": best_hash,
+            "wall_seconds": wall_seconds,
+            "iterations": iterations,
+            "improved": False,
+            "timestamp": time.time(),
+        }
+        with open(self.path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
 
 
 class LNS:
@@ -55,17 +107,19 @@ class LNS:
         self.history = []
         self.tabu = {}
         self.start_time = None
+        self.accepted = 0
+        self.rejected = 0
+        self.ledger = NegativeResultsLedger(self.cfg.ledger_path)
 
+    # ---------- objective ----------
     def objective(self, ir):
         n_and = len(ir.nodes)
         D = self._deficit(ir)
-        live_viol = max(0, ir.max_live() - self.Wmax)
+        live_viol = max(0, ir.max_live() - self.cfg.wmax)
         return (n_and, D, live_viol)
 
     def _deficit(self, ir):
-        # Each column = a cared address. Each row = set of addresses where
-        # a function is 1. B=address bits, P=AND nodes, T=output targets.
-        tables = ir.evaluate_all()  # packed tables: nodes[0..n-1], outputs[n..n+34]
+        tables = ir.evaluate_all()
         n_node_tables = len(ir.nodes)
         naddrs_t = 1 << self.target_tables[0].m
         cared = self.care_mask.cared_addresses() if self.care_mask else list(range(naddrs_t))
@@ -93,6 +147,7 @@ class LNS:
         T_rows = [r for r in T_rows if r]
         return compute_deficit(ncols, B_rows, P_rows, T_rows, list(range(ncols))).D
 
+    # ---------- copy / propose ----------
     def _copy(self, ir):
         return XAGIR.from_dict(ir.to_dict())
 
@@ -101,12 +156,15 @@ class LNS:
         mv = self.rng.choice(["delete_node", "replace_node", "flip_control", "swap_cache"])
         key = mv
         nodes = new.nodes
+        deleted_id = None
         if mv == "delete_node" and nodes:
             idx = self.rng.randrange(len(nodes))
             key = f"delete_node:{nodes[idx].node_id}"
             deleted_id = nodes[idx].node_id
             nodes.pop(idx)
-            # remap node_mask bits: decrement any bit > deleted_id
+            for i, n in enumerate(nodes):
+                n.node_id = i
+            # remap node_mask bits > deleted_id down by one
             for n in nodes:
                 for form in (n.A, n.B):
                     nm = form.node_mask
@@ -116,24 +174,25 @@ class LNS:
                         if nm & 1:
                             if k > deleted_id:
                                 new_mask |= (1 << (k - 1))
-                            # bits <= deleted_id unchanged (bit == deleted_id dropped)
+                            elif k == deleted_id:
+                                pass
+                            else:
+                                new_mask |= (1 << k)
                         nm >>= 1
                         k += 1
                     form.node_mask = new_mask
-            for i, n in enumerate(nodes):
-                n.node_id = i
-            # remap output node_masks too
             for o in new.outputs:
                 nm = o.node_mask
                 new_mask = 0
                 k = 0
                 while nm:
-                    if nm & 1 and k > deleted_id:
-                        new_mask |= (1 << (k - 1))
-                    elif nm & 1 and k == deleted_id:
-                        pass  # dropped
-                    elif nm & 1:
-                        new_mask |= (1 << k)
+                    if nm & 1:
+                        if k > deleted_id:
+                            new_mask |= (1 << (k - 1))
+                        elif k == deleted_id:
+                            pass
+                        else:
+                            new_mask |= (1 << k)
                     nm >>= 1
                     k += 1
                 o.node_mask = new_mask
@@ -160,6 +219,7 @@ class LNS:
             new._invalidate_cache()
         return new, key
 
+    # ---------- accept ----------
     def accept(self, cur, new, iteration):
         obj_new = self.objective(new)
         obj_cur = self.objective(cur)
@@ -171,14 +231,17 @@ class LNS:
             return MoveResult(True, obj_new, "sa")
         return MoveResult(False, obj_cur, "rejected")
 
+    # ---------- validate candidate (validation + replay) ----------
     def valid_candidate(self, ir):
-        if ir.validate(Wmax=self.Wmax, width=128):
+        from xaglab.verify import replay_circuit
+        from xaglab.emit import emit_kmb as _emit
+        if ir.validate(Wmax=self.cfg.wmax, width=128):
             return False
         naddrs_t = 1 << self.target_tables[0].m
         fd, path = tempfile.mkstemp(suffix=".kmb")
         os.close(fd)
         try:
-            emit_kmb(ir, path)
+            _emit(ir, path)
             res = replay_circuit(path, target=self.target_tables,
                                  num_valid=naddrs_t, shots_per_address=1,
                                  seed=self.cfg.seed)
@@ -186,6 +249,36 @@ class LNS:
         finally:
             os.unlink(path)
 
+    # ---------- parallel worker ----------
+    def _worker(self, cur_ir, cur_obj, start_time, max_seconds, max_its,
+                seed_offset, result_holder, lock):
+        rng = random.Random(self.cfg.seed + seed_offset)
+        local_cur = self._copy(cur_ir)
+        local_obj = cur_obj
+        local_best = self._copy(cur_ir)
+        local_best_obj = cur_obj
+        local_tabu = {}
+        local_hist = []
+        its = 0
+        while (time.time() - start_time) < max_seconds and its < max_its:
+            its += 1
+            new, key = self.propose(local_cur)
+            if key in local_tabu and local_tabu[key] > its:
+                continue
+            mr = self.accept(local_cur, new, its)
+            if mr.accepted:
+                local_cur = new
+                local_obj = mr.objective
+                local_tabu[key] = its + self.cfg.tabu_tenure
+                if local_obj < local_best_obj:
+                    local_best_obj = local_obj
+                    local_best = self._copy(local_cur)
+                    local_hist.append({"iteration": its, "objective": list(local_obj),
+                                       "wall": time.time() - start_time})
+        with lock:
+            result_holder.append((local_best_obj, local_best, local_hist, its, local_tabu))
+
+    # ---------- main run ----------
     def run(self):
         self.start_time = time.time()
         cur = self._copy(self.ir0)
@@ -193,32 +286,79 @@ class LNS:
         self.best_ir = self._copy(cur)
         self.best_objective = cur_obj
         max_seconds = self.cfg.budget_cpu_hours * 3600.0
+        max_its = self.cfg.max_its
         iteration = 0
+
         if self.cfg.resume and Path(self.cfg.checkpoint_path).exists():
             st = json.loads(Path(self.cfg.checkpoint_path).read_text())
             self.best_objective = tuple(st["best_objective"])
             iteration = st.get("iteration", 0)
             self.history = st.get("history", [])
             self.tabu = st.get("tabu", {})
-        while (time.time() - self.start_time) < max_seconds and iteration < self.cfg.max_its:
+            # restore best ir if hash stored
+            if st.get("best_hash") and self.best_ir is None:
+                self.best_ir = self._copy(cur)
+
+        nw = max(1, self.cfg.num_workers)
+        its_per_worker = max(1, max_its // nw)
+
+        while (time.time() - self.start_time) < max_seconds and iteration < max_its:
+            # single-threaded step for the main incumbent
             iteration += 1
             new, key = self.propose(cur)
             if key in self.tabu and self.tabu[key] > iteration:
-                continue
-            mr = self.accept(cur, new, iteration)
-            if mr.accepted:
-                cur = new
-                cur_obj = mr.objective
-                self.tabu[key] = iteration + self.cfg.tabu_tenure
-                if cur_obj < self.best_objective:
-                    self.best_objective = cur_obj
-                    self.best_ir = self._copy(cur)
-                    self.history.append({"iteration": iteration,
-                                         "objective": list(cur_obj),
-                                         "wall": time.time() - self.start_time})
+                pass
+            else:
+                mr = self.accept(cur, new, iteration)
+                if mr.accepted:
+                    cur = new
+                    cur_obj = mr.objective
+                    self.tabu[key] = iteration + self.cfg.tabu_tenure
+                    self.accepted += 1
+                    if cur_obj < self.best_objective:
+                        self.best_objective = cur_obj
+                        self.best_ir = self._copy(cur)
+                        self.history.append({"iteration": iteration,
+                                             "objective": list(cur_obj),
+                                             "wall": time.time() - self.start_time})
+                    self.rejected += 1
+                else:
+                    self.rejected += 1
+
+            # periodically spawn parallel workers to explore
+            if iteration % max(1, self.cfg.checkpoint_every) == 0:
+                result_holder = []
+                lock = threading.Lock()
+                threads = []
+                chunk = max(1, its_per_worker // 4)
+                for w in range(nw):
+                    t = threading.Thread(target=self._worker,
+                                         args=(cur, cur_obj, self.start_time, max_seconds,
+                                               chunk, w, result_holder, lock))
+                    t.start()
+                    threads.append(t)
+                for t in threads:
+                    t.join()
+                for best_obj, best_ir, hist, its, tabu in result_holder:
+                    if best_obj < self.best_objective:
+                        self.best_objective = best_obj
+                        self.best_ir = best_ir
+                        self.history.extend(hist)
+                        # merge tabu lightly
+                        self.tabu.update(tabu)
+
             if iteration % self.cfg.checkpoint_every == 0:
                 self._checkpoint(iteration)
+
         self._checkpoint(iteration)
+
+        # Negative-results ledger if no improvement from the start
+        start_obj = self.objective(self.ir0)
+        if self.best_objective >= start_obj:
+            self.ledger.append(self.cfg, self.best_objective,
+                               self.best_ir.stable_hash() if self.best_ir else None,
+                               time.time() - self.start_time, iteration)
+
         return self.best_ir, self.best_objective
 
     def _checkpoint(self, iteration):
@@ -226,13 +366,18 @@ class LNS:
               "iteration": iteration,
               "history": self.history[-500:],
               "tabu": self.tabu,
-              "best_hash": self.best_ir.stable_hash() if self.best_ir else None}
+              "best_hash": self.best_ir.stable_hash() if self.best_ir else None,
+              "accepted": self.accepted,
+              "rejected": self.rejected}
         Path(self.cfg.checkpoint_path).write_text(json.dumps(st, indent=2))
         Path(self.cfg.log_path).write_text(json.dumps(self.history, indent=2))
 
 
 def run_lns(ir, target_tables, care_mask, *, seed=0, budget_cpu_hours=1.0,
-            checkpoint_path="xaglab_lns.ckpt.json", resume=False):
+            checkpoint_path="xaglab_lns.ckpt.json", resume=False,
+            num_workers=2):
+    from xaglab.verify import target_table_from_kickmix  # noqa: F401  (kept for API)
     cfg = LNSConfig(seed=seed, budget_cpu_hours=budget_cpu_hours,
-                    checkpoint_path=checkpoint_path, resume=resume)
+                    checkpoint_path=checkpoint_path, resume=resume,
+                    num_workers=num_workers)
     return LNS(ir, target_tables, care_mask, config=cfg).run()

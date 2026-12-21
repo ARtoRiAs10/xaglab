@@ -1,16 +1,21 @@
-.PHONY: test bench install clean
+.PHONY: test bench install clean build
 
 PYTHON ?= python3
+PIP ?= $(PYTHON) -m pip --break-system-packages
+
+build:
+	$(PYTHON) setup.py build_ext --inplace
 
 install:
-	$(PYTHON) -m pip install --break-system-packages -e .
+	$(PIP) install -e .
 
-test:
+test: build
 	$(PYTHON) -m pytest tests/ -q
 
-bench:
+bench: build
 	$(PYTHON) -m xaglab bench
 
 clean:
-	rm -rf build/ dist/ *.egg-info xaglab/*.so xaglab/**/*.so __pycache__ tests/__pycache__
+	rm -rf build/ dist/ *.egg-info xaglab/*.so xaglab/**/*.so __pycache__ tests/__pycache__ xaglab/*/__pycache__
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +
+	rm -f *.ckpt.json *.log.json xaglab_lns.log.json xaglab_lns.ckpt.json

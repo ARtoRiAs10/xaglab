@@ -122,8 +122,8 @@ def deficit_after_deletion(ncols: int,
 
     Builds [B;P] once, checkpoints, then for the deletion rolls back P,
     re-inserts P minus the deleted row, inserts T, and computes
-    rank([B;P\{del};T]) - rank([B;P\{del}]).  Much faster than full
-    re-elimination when many deletions are evaluated.
+    D = rank([B; P without del; T]) - rank([B; P without del]).  Much faster
+    than full re-elimination when many deletions are evaluated.
     """
     care = list(care_cols or [])
     e = GF2Elim(int(ncols))

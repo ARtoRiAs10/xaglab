@@ -122,9 +122,44 @@ def cmd_cost(args):
 
 
 def cmd_deficit(args):
+    from xaglab.gf2 import compute_deficit, GF2Elim
     ir = _load_ir(args.ir)
-    node = ir.nodes[int(args.delete)]
-    print(json.dumps({"node": int(args.delete), "fanout_mask": node.fanout_mask,
+    node_id = int(args.delete)
+    node = ir.nodes[node_id]
+    # Compute the deficit D of removing this node: B=address bits,
+    # P=all other product nodes, T=this node's fanout outputs.
+    tables = ir.evaluate_all()
+    n_node_tables = len(ir.nodes)
+    naddrs_t = 1 << ir.m_sel
+    cared = sorted(range(naddrs_t))
+    ncols = len(cared)
+    a2c = {a: i for i, a in enumerate(cared)}
+
+    def cols_of(packed_words):
+        cols = []
+        for a in cared:
+            if int((packed_words[a >> 6] >> (a & 63)) & 1):
+                cols.append(a2c[a])
+        return cols
+
+    B_rows = []
+    for i in range(ir.m_sel):
+        words = np.zeros((naddrs_t + 63) // 64, dtype=np.uint64)
+        for a in cared:
+            if (a >> i) & 1:
+                words[a >> 6] = np.uint64(words[a >> 6] | (np.uint64(1) << (a & 63)))
+        B_rows.append(cols_of(words))
+
+    P_rows = [cols_of(tables[k]) for k in range(n_node_tables) if k != node_id]
+    P_rows = [r for r in P_rows if r]
+    T_rows = [cols_of(tables[n_node_tables + b]) for b in range(ir.n_output_bits)
+              if bin(node.fanout_mask >> b & 1) & 1]
+    T_rows = [r for r in T_rows if r]
+
+    r = compute_deficit(ncols, B_rows, P_rows, T_rows, list(range(ncols)))
+    print(json.dumps({"node": node_id, "D": r.D,
+                      "rank_BP": r.rank_BP, "rank_BPT": r.rank_BPT,
+                      "fanout_mask": node.fanout_mask,
                       "fanout_count": bin(node.fanout_mask).count("1"),
                       "target_qubit": node.target_qubit,
                       "hmr_delete_index": node.hmr_delete_index,
@@ -155,18 +190,13 @@ def cmd_search(args):
     else:
         ir = lift_circuit(args.ir)
     # build target from kickmix of the original kmb if available
-    target = None
-    care = None
-    from xaglab.truth import CareMask
     care = CareMask.all_cared(ir.m_sel, ir.n_output_bits)
-    # We need target tables; if a .kmb source exists alongside, use it.
-    # For .ir.json input without a kmb, synthesize target from kickmix sim of
-    # the ir itself (self-reference).
     from xaglab.verify import target_table_from_kickmix
     import tempfile
     tmp_kmb = tempfile.mktemp(suffix=".kmb")
     emit(ir, tmp_kmb)
-    target = target_table_from_kickmix(tmp_kmb, seed=args.seed, num_valid=1 << ir.m_sel)
+    target = target_table_from_kickmix(tmp_kmb, seed=args.seed,
+                                       num_valid=1 << ir.m_sel)
     os.unlink(tmp_kmb)
     best, obj = run_lns(ir, target, care, seed=args.seed,
                         budget_cpu_hours=args.budget_cpu_hours,
@@ -174,6 +204,11 @@ def cmd_search(args):
     print("search best objective:", obj)
     print("best nodes:", len(best.nodes) if best else None)
     print("best hash:", best.stable_hash() if best else None)
+    # Report ledger status
+    from pathlib import Path
+    ledger = Path(cfg.ledger_path)
+    if ledger.exists():
+        print("negative-results ledger:", ledger)
     return 0
 
 
@@ -216,8 +251,15 @@ def cmd_gauge(args):
     return 0
 
 
+def _version():
+    import xaglab
+    return getattr(xaglab, "__version__", "0.1.0")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="xaglab", description="xaglab toolkit")
+    ap.add_argument("--version", action="version",
+                    version=f"xaglab {_version()}")
     sub = ap.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("extract"); p.add_argument("kmb"); p.add_argument("--out", default=None); p.set_defaults(func=cmd_extract)

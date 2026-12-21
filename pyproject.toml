@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel", "pybind11>=2.10"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xaglab"
+version = "0.1.0"
+description = "XAG loader-compiler toolkit for the VQCC dfthcsos task"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    { name = "ARtoRiAs10", email = "ARtoRiAs10@users.noreply.github.com" },
+]
+keywords = [
+    "quantum", "compiler", "xag", "xor-and-graph", "loader",
+    "vqcc", "kaggle", "gf2", "pybind11",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Software Development :: Compilers",
+]
+
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=3.0",
+    "ruff>=0.1",
+    "mypy>=1.0",
+]
+sat = [
+    "pysat>=0.1",
+]
+
+[project.scripts]
+xaglab = "xaglab.cli:main"
+
+[tool.setuptools.packages.find]
+exclude = ["tests*", "docs*", "bench*", "build*", ".github*"]
+
+[tool.setuptools.package-data]
+xaglab = ["*.so", "cpp/*.cpp"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+select = ["E", "F", "I", "N", "Q", "S", "UP"]
+ignore = ["E501", "S101"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_any_generics = true

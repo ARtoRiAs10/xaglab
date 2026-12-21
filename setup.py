@@ -24,7 +24,7 @@ setup(
     packages=find_packages(exclude=("tests*", "docs*", "bench*")),
     ext_modules=ext_modules,
     python_requires=">=3.10",
-    install_requires=["numpy"],
+    # install_requires / extras are defined in pyproject.toml [project]
     extras_require={
         "dev": ["pytest"],
         "sat": ["pysat"],

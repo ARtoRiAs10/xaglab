@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+*.ckpt.json
+*.log.json
+xaglab_lns.log.json
+*.kmb
+*.kmx
+*.ir.json
+.venv/
+env/

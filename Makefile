@@ -4,6 +4,7 @@ PYTHON ?= python3
 PIP ?= $(PYTHON) -m pip --break-system-packages
 
 build:
+	$(PYTHON) -m pip --break-system-packages install setuptools wheel 2>/dev/null || true
 	$(PYTHON) setup.py build_ext --inplace
 
 install:

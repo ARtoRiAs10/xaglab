@@ -1,0 +1,4 @@
+watchdog>=4.0
+retry>=0.9
+pi>=0.1
+setuptools<81

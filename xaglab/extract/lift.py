@@ -72,6 +72,9 @@ def lift_ops(ops, layout, m_sel=None, n_output_bits=35):
             if nid is not None:
                 ir.nodes[nid].hmr_delete_index = step
                 del qubit_node[q]
+            # HMR measures and resets the qubit to |0>, so its classical
+            # symbolic value is the zero affine form afterwards.
+            forms[q] = AffineForm()
             ir._record_op({"kind": "HMR", "q": [q], "b": b, "node": nid, "step": step})
         else:
             raise ValueError(f"unknown op kind {k!r}")
@@ -133,7 +136,7 @@ def lift_circuit(path, **kwargs):
 
 def ir_to_kmx_text(ir):
     lines = []
-    for o in ir.ops:
+    for o in list(ir.ops) + list(getattr(ir, "phase_ops", [])):
         kind = o["kind"]
         q = o.get("q", [])
         b = o.get("b")

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from xaglab.gf2 import compute_deficit, solve_outputs
+from xaglab.gf2 import compute_deficit
 from xaglab.truth import CareMask, MultiTable, PackedTable, mobius_transform
 from xaglab.xag import XAGIR, AffineForm
 
@@ -218,20 +218,11 @@ def generate(
     for mask in chain:
         make_product(mask)
 
-    # --- Solve fanout: for each output bit, express target as XOR of products ---
-    # Columns for GF(2): address bits (m_sel) + product nodes (n_nodes)
+    # --- Solve fanout: express each output as XOR of products + selection ---
+    from xaglab.synth.linear import solve_row_coefficients
+
     n_nodes = len(ir.nodes)
-    ncols_total = m_sel + n_nodes
-
-    # Build P_rows: each product node's truth table restricted to cared addresses
-    # We need packed tables of each node over all addresses.  Use evaluate_all.
-    try:
-        tables = ir.evaluate_all()
-    except Exception:
-        tables = []
-
-    P_rows: list[list[int]] = []
-    node_tables = tables[:n_nodes] if len(tables) >= n_nodes else []
+    ncols = len(cared)
     a2c = {a: i for i, a in enumerate(cared)}
 
     def cols_of_packed(words: np.ndarray) -> list[int]:
@@ -241,63 +232,49 @@ def generate(
                 cols.append(a2c[a])
         return cols
 
-    for k in range(n_nodes):
-        if k < len(node_tables):
-            P_rows.append(cols_of_packed(node_tables[k]))
-        else:
-            P_rows.append([])
+    tables = ir.evaluate_all()
+    node_tables = tables[:n_nodes] if len(tables) >= n_nodes else []
+    P_rows = [cols_of_packed(node_tables[k]) if k < len(node_tables) else [] for k in range(n_nodes)]
 
-    # T_rows: target output bit tables restricted to cared columns
     T_rows: list[list[int]] = []
     for b in range(nout):
-        tcols: list[int] = []
         words = F.tables[b].words
-        for a in cared:
-            if int((words[a >> 6] >> (a & 63)) & 1):
-                tcols.append(a2c[a])
-        if tcols:
-            T_rows.append(tcols)
+        T_rows.append(cols_of_packed(words))
 
-    # B_rows: address bit columns (each address bit is a column over cared addrs)
     B_rows: list[list[int]] = []
     for i in range(m_sel):
-        bcols: list[int] = []
-        for a in cared:
-            if (a >> i) & 1:
-                bcols.append(a2c[a])
-        B_rows.append(bcols)
+        B_rows.append([a2c[a] for a in cared if (a >> i) & 1])
+    B_rows.append(list(range(ncols)))  # constant-1 row
 
-    # Compute deficit D = rank([B;P;T]) - rank([B;P])
-    r = compute_deficit(ncols_total, B_rows, P_rows, T_rows, list(range(ncols_total)))
+    r = compute_deficit(ncols, B_rows, P_rows, T_rows, list(range(ncols)))
+    sol = solve_row_coefficients(B_rows, P_rows, T_rows, list(range(ncols)))
 
-    # Solve fanout for each output bit: [B | P] x = T_b
-    A_cols = B_rows  # address bits as free baseline
-    solve = solve_outputs(ncols_total, A_cols, P_rows, T_rows, list(range(ncols_total)))
-
-    # Assign fanout masks and output forms from the solve
+    nB = len(B_rows)
     for b in range(nout):
-        coeffs, solvable = solve[b]
+        coeffs, solvable = sol[b]
         form = AffineForm()
-        fanout = 0
-        for c in coeffs:
-            if c < m_sel:
-                form.addr_mask ^= 1 << c
-            else:
-                node_idx = c - m_sel
-                if node_idx < n_nodes:
-                    # find node id by position
-                    node_id = (
-                        list(node_of_mask.values())[node_idx]
-                        if node_idx < len(node_of_mask)
-                        else node_idx
-                    )
-                    fanout ^= 1 << node_id
-                    form.node_mask ^= 1 << node_id
+        if solvable:
+            for c in coeffs:
+                if c < m_sel:
+                    form.addr_mask ^= 1 << c
+                elif c == m_sel:
+                    form.const ^= 1
+                else:
+                    node_idx = c - nB
+                    if 0 <= node_idx < n_nodes:
+                        form.node_mask ^= 1 << node_idx
         ir.set_output(b, form)
-        # set fanout on nodes
-        for node_id in range(n_nodes):
-            if (fanout >> node_id) & 1:
-                ir.nodes[node_id].fanout_mask ^= 1 << b
+
+    for node in ir.nodes:
+        node.fanout_mask = 0
+    for b, form in enumerate(ir.outputs):
+        nm = form.node_mask
+        k = 0
+        while nm:
+            if nm & 1 and k < n_nodes:
+                ir.nodes[k].fanout_mask |= 1 << b
+            nm >>= 1
+            k += 1
 
     ir._invalidate_cache()
 

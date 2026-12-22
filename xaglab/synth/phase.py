@@ -271,3 +271,124 @@ def validate_fixups(
         fixups=list(fixups),
         reason="zero residual phase" if ok else "residual phase remains",
     )
+
+
+# ---------------------------------------------------------------------------
+# Affine parity tracking and node phase-fixup synthesis (improvement #11)
+# ---------------------------------------------------------------------------
+
+
+class AffinePhaseTracker:
+    """Track affine forms / parity of node values for phase corrections."""
+
+    def __init__(self, ir):
+        self.ir = ir
+        self.forms = {}
+        for node in ir.nodes:
+            self.forms[node.node_id] = (node.A, node.B)
+
+    def node_affine_representation(self, node_id: int):
+        """Return (AffineForm over selection + *other* nodes, ok).
+
+        If the node's truth table is affine in the available basis (selection
+        bits and earlier node outputs), returns the exact representation.
+        """
+        from xaglab.synth.linear import solve_row_coefficients
+        from xaglab.xag import AffineForm
+
+        ir = self.ir
+        tables = ir.evaluate_all()
+        n = len(ir.nodes)
+        naddrs = 1 << ir.m_sel
+        cared = list(range(naddrs))
+        ncols = len(cared)
+        a2c = {a: i for i, a in enumerate(cared)}
+
+        def cols_of(words):
+            out = []
+            for a in cared:
+                if int((words[a >> 6] >> (a & 63)) & 1):
+                    out.append(a2c[a])
+            return out
+
+        B_rows = []
+        for i in range(ir.m_sel):
+            cols = [a for a in cared if (a >> i) & 1]
+            B_rows.append(cols)
+        B_rows.append(list(range(ncols)))  # constant-1 row
+        P_rows = []
+        p_index = []
+        for k in range(n):
+            if k == node_id:
+                continue
+            P_rows.append(cols_of(tables[k]))
+            p_index.append(k)
+        target = cols_of(tables[node_id])
+        try:
+            res = solve_row_coefficients(B_rows, P_rows, [target], list(range(ncols)))
+        except Exception:
+            return AffineForm(), False
+        coeffs, ok = res[0]
+        if not ok:
+            return AffineForm(), False
+        form = AffineForm()
+        nB = len(B_rows)
+        for c in coeffs:
+            if c < self.ir.m_sel:
+                form.addr_mask ^= 1 << c
+            elif c == self.ir.m_sel:
+                form.const ^= 1
+            else:
+                j = c - nB
+                if 0 <= j < len(p_index):
+                    form.node_mask ^= 1 << p_index[j]
+        return form, True
+
+    def synthesize_fixups_for_hmr(self, node_id: int, outcome_bit: int, available_qubits: dict[int, int] | None = None):
+        """Return conditioned Z fixup ops cancelling the kickback of one HMR.
+
+        ``available_qubits`` maps node_id -> physical qubit (selection qubits
+        default to 0..m_sel-1).  Returns ``(ops, ok, note)``.  For non-affine
+        nodes, ok is False and no ops are emitted (needs a phase oracle).
+        """
+        form, ok = self.node_affine_representation(node_id)
+        if not ok:
+            return [], False, "node truth table is not affine in available basis"
+        ops = []
+        sel = list(range(self.ir.m_sel))
+        for i in range(self.ir.m_sel):
+            if (form.addr_mask >> i) & 1:
+                ops.append({"kind": "Z", "q": [sel[i]], "b": int(outcome_bit)})
+        av = available_qubits or {}
+        nm = form.node_mask
+        k = 0
+        while nm:
+            if nm & 1:
+                if k not in av:
+                    return [], False, f"needed qubit for node {k} unavailable"
+                ops.append({"kind": "Z", "q": [av[k]], "b": int(outcome_bit)})
+            nm >>= 1
+            k += 1
+        note = "constant term ignored (global phase)" if form.const else "ok"
+        return ops, True, note
+
+
+def synthesize_phase_corrections(ir, hmr_nodes: list[int], outcome_bits: list[int] | None = None):
+    """Generate conditioned Z corrections for a list of HMR nodes."""
+    tr = AffinePhaseTracker(ir)
+    if outcome_bits is None:
+        outcome_bits = list(range(len(hmr_nodes)))
+    available = {n.node_id: n.target_qubit for n in ir.nodes if n.target_qubit >= 0}
+    all_ops = []
+    notes = []
+    for nid, b in zip(hmr_nodes, outcome_bits):
+        ops, ok, note = tr.synthesize_fixups_for_hmr(nid, b, available)
+        all_ops.extend(ops)
+        notes.append({"node": nid, "ok": ok, "note": note})
+    return all_ops, notes
+
+
+def attach_phase_ops(ir, ops: list[dict]):
+    """Attach a phase sidecar (list of conditioned Z/CZ ops) to an IR."""
+    ir.phase_ops = list(ops)
+    return ir

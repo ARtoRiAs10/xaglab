@@ -79,3 +79,107 @@ if __name__ == "__main__":
     print(f"sensitivity per CCX={m.score_sensitivity_per_ccx():.6f}")
     if args.target_score is not None:
         print(f"required L for target={m.required_L_for_target(args.target_score)}")
+
+
+def score_impact(L, dL, Q, T_rest, lambda_eff):
+    """Return dict describing the exact score change for a CCX/lambda move."""
+    base = CostModel(Q, T_rest, lambda_eff, Lambda=float("nan"), L=L)
+    moved = CostModel(Q, T_rest, lambda_eff, Lambda=float("nan"), L=L + dL)
+    dscore = moved.score - base.score
+    return {
+        "L": L,
+        "dL": dL,
+        "T_angles": moved.T_angles,
+        "T_total": moved.T_total,
+        "Q_total": moved.Q_total,
+        "lambda_eff": lambda_eff,
+        "score_before": base.score,
+        "score_after": moved.score,
+        "delta_score": dscore,
+        "sensitivity_per_ccx": base.score_sensitivity_per_ccx(),
+        "go_no_go_value": (1.0 - 2.0 * dL / base.T_total) if base.T_total else None,
+    }
+
+
+def cost_from_verify(payload):
+    """Parse an official verifier result (dict or JSON path) into a CostModel.
+
+    Accepts both the raw official verifier summary and xaglab's `verify` CLI
+    output (which flattens some fields).  Returns a dict with the parsed
+    model and exact score reproduction.
+    """
+    import json
+
+    if isinstance(payload, (str, bytes)):
+        if isinstance(payload, bytes):
+            payload = payload.decode()
+        try:
+            payload = json.loads(payload)
+        except Exception:
+            with open(payload) as f:
+                payload = json.load(f)
+    elif hasattr(payload, "read"):
+        payload = json.load(payload)
+
+    if not isinstance(payload, dict):
+        raise ValueError("verification result must be a JSON object")
+
+    resources = payload.get("resources", {}) or {}
+    metrics = payload.get("metrics", {}) or {}
+
+    def pick(*keys, default=None):
+        for k in keys:
+            if k in payload and payload[k] is not None:
+                return payload[k]
+        return default
+
+    L = pick("angles_toffoli_per_pass", "per_pass_toffoli", default=None)
+    if L is None:
+        L = resources.get("angles_toffoli_per_pass")
+    if L is None:
+        L = pick("L", default=0.0)
+    Q = pick("Q_total", "qubits", default=None)
+    if Q is None:
+        Q = resources.get("qubits")
+    T_total = pick("T_total", "toffoli", default=None)
+    if T_total is None:
+        T_total = resources.get("toffoli")
+    T_rest = pick("T_rest", default=None)
+    if T_rest is None and T_total is not None and L is not None:
+        T_rest = float(T_total) - 2.0 * float(L)
+    lam = pick("lambda_eff", default=None)
+    if lam is None:
+        lam = metrics.get("lambda_eff")
+    Lambda = pick("Lambda", default=None)
+    if Lambda is None:
+        Lambda = metrics.get("Lambda", lam)
+    E_gap = pick("E_gap", default=None)
+    if E_gap is None:
+        E_gap = metrics.get("E_gap")
+    if lam is None and E_gap is not None and Lambda is not None:
+        lam = lambda_eff_from(E_gap, Lambda)
+    score = pick("score", default=None)
+    model = None
+    if Q is not None and T_rest is not None and lam is not None:
+        model = CostModel(
+            int(Q), float(T_rest), float(lam), Lambda=float(Lambda if Lambda is not None else lam),
+            L=float(L or 0.0),
+        )
+    reproduced = None
+    if model is not None and score is not None:
+        reproduced = abs(model.score - float(score))
+    return {
+        "L": float(L) if L is not None else None,
+        "dL": 0.0,
+        "Q_total": int(Q) if Q is not None else None,
+        "T_rest": float(T_rest) if T_rest is not None else None,
+        "T_total": float(T_total) if T_total is not None else None,
+        "lambda_eff": float(lam) if lam is not None else None,
+        "Lambda": float(Lambda) if Lambda is not None else None,
+        "E_gap": float(E_gap) if E_gap is not None else None,
+        "score": float(score) if score is not None else (model.score if model else None),
+        "reproduced_score": reproduced,
+        "score_abs_error": reproduced,
+        "model": model,
+        "status": payload.get("status"),
+    }

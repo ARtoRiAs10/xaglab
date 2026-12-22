@@ -28,6 +28,7 @@ class PhaseCheckRecord:
     n_branches_checked: int
     failing_branches: list[int]
     reason: str | None = None
+    n_phase_vars: int = 0
 
 
 def _build_events(ops: list[dict]) -> tuple[list[PhaseEvent], int]:
@@ -170,4 +171,125 @@ def validate_fixups_record(
         n_branches_checked=(1 << n_outcome_vars) if n_outcome_vars <= 20 else 256,
         failing_branches=failing,
         reason=("zero residual phase" if passed else "residual phase remains"),
+    )
+
+
+def check_phase_ir(ir, valid_rows: int | None = None):
+    """Symbolic phase-kickback checker over the circuit's own gate ops.
+
+    Tracks packed truth tables of every qubit and each HMR outcome variable.
+    For a circuit to be phase-clean, the phase coefficient of every outcome
+    variable and the unconditional phase must vanish on all checked rows.
+    Returns a PhaseCheckRecord-like object.
+    """
+    import numpy as np
+
+    m = ir.m_sel
+    naddrs = 1 << m
+    nwords = (naddrs + 63) // 64
+    allones = np.full(nwords, np.uint64(0xFFFFFFFFFFFFFFFF), dtype=np.uint64)
+    zero = np.zeros(nwords, dtype=np.uint64)
+
+    addr_tables = []
+    for i in range(m):
+        words = np.zeros(nwords, dtype=np.uint64)
+        for a in range(naddrs):
+            if (a >> i) & 1:
+                words[a >> 6] = np.uint64(words[a >> 6] | (np.uint64(1) << (a & 63)))
+        addr_tables.append(words)
+    sel_qs = ir.register_layout.get("selection", list(range(m)))
+    state = {}
+    for i, q in enumerate(sel_qs):
+        if i < len(addr_tables):
+            state[q] = addr_tables[i].copy()
+
+    def get(q):
+        if q not in state:
+            state[q] = zero.copy()
+        return state[q]
+
+    phase_vars: dict[int, np.ndarray] = {}
+    const_phase = zero.copy()
+    next_var = 0
+    for op in ir.ops:
+        kind = op.get("kind")
+        q = op.get("q", [])
+        b = op.get("b")
+        if kind == "CX":
+            if len(q) >= 2:
+                state[q[1]] = get(q[1]) ^ get(q[0])
+        elif kind == "X":
+            if q:
+                state[q[0]] = get(q[0]) ^ allones
+        elif kind == "CCX":
+            if len(q) >= 3:
+                state[q[2]] = get(q[2]) ^ (get(q[0]) & get(q[1]))
+        elif kind == "HMR":
+            if q:
+                qb = q[0]
+                val = get(qb)
+                var = int(b) if b is not None else next_var
+                next_var = max(next_var, var + 1)
+                prev = phase_vars.get(var)
+                phase_vars[var] = val.copy() if prev is None else (prev ^ val)
+                state[qb] = zero.copy()
+        elif kind in ("Z", "NEG"):
+            if q:
+                term = get(q[0])
+                if kind == "NEG":
+                    term = term  # NEG acts as a -1 on the branch; same parity bit
+                if b is None:
+                    const_phase = const_phase ^ term
+                else:
+                    var = int(b)
+                    next_var = max(next_var, var + 1)
+                    prev = phase_vars.get(var)
+                    phase_vars[var] = term.copy() if prev is None else (prev ^ term)
+        elif kind == "CZ":
+            if len(q) >= 2:
+                term = get(q[0]) & get(q[1])
+                if b is None:
+                    const_phase = const_phase ^ term
+                else:
+                    var = int(b)
+                    next_var = max(next_var, var + 1)
+                    prev = phase_vars.get(var)
+                    phase_vars[var] = term.copy() if prev is None else (prev ^ term)
+        elif kind == "CCZ":
+            if len(q) >= 3:
+                term = get(q[0]) & get(q[1]) & get(q[2])
+                if b is None:
+                    const_phase = const_phase ^ term
+                else:
+                    var = int(b)
+                    next_var = max(next_var, var + 1)
+                    prev = phase_vars.get(var)
+                    phase_vars[var] = term.copy() if prev is None else (prev ^ term)
+        # CX/X/CCX don't directly contribute phase
+
+    rows = naddrs if valid_rows is None else min(int(valid_rows), naddrs)
+
+    def nonzero_rows(words):
+        out = []
+        for a in range(rows):
+            if int((words[a >> 6] >> (a & 63)) & 1):
+                out.append(a)
+        return out
+
+    failing = []
+    bad_const = nonzero_rows(const_phase)
+    if bad_const:
+        failing.extend(bad_const[:16])
+    for var, words in phase_vars.items():
+        bad = nonzero_rows(words)
+        if bad:
+            failing.extend(bad[:16])
+    passed = len(failing) == 0
+    return PhaseCheckRecord(
+        passed=passed,
+        n_outcome_vars=max(next_var, 0),
+        n_branches_checked=rows,
+        failing_branches=sorted(set(failing)),
+        reason="zero residual phase" if passed else "residual phase on checked rows",
+        n_phase_vars=len(phase_vars),
     )

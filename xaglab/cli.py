@@ -39,6 +39,7 @@ from xaglab.verify import (
     gate,
     go_no_go,
     replay_circuit,
+    replay_family,
     target_table_for_slot,
     target_table_from_kickmix,
 )
@@ -82,6 +83,22 @@ def cmd_extract(args):
 
 def cmd_emit(args):
     ir = _load_ir(args.ir)
+    if getattr(args, "incremental", False):
+        from xaglab.synth.cache import CompileCache, cache_key
+
+        cache = CompileCache(args.cache_dir)
+        hit = cache.lookup(cache_key(ir, Path(args.out).suffix))
+        if hit is not None:
+            os.makedirs(os.path.dirname(os.path.abspath(args.out)) or ".", exist_ok=True)
+            import shutil
+
+            shutil.copy2(hit, args.out)
+            print(f"wrote {args.out} (cache hit)")
+            return 0
+        emit(ir, args.out)
+        cache.store(ir, args.out, extra=Path(args.out).suffix)
+        print(f"wrote {args.out} (cache miss)")
+        return 0
     emit(ir, args.out)
     print(f"wrote {args.out}")
 
@@ -108,6 +125,32 @@ def cmd_replay(args):
                 "details": res.details,
                 "first_bad_address": res.first_bad_address,
                 "first_bad_bit": res.first_bad_bit,
+            },
+            indent=2,
+        )
+    )
+    return 0 if res.passed else 1
+
+
+def cmd_replay_family(args):
+    angle_words = None
+    if args.factorization:
+        d = np.load(args.factorization)
+        if "angle_words" in d.files:
+            angle_words = d["angle_words"]
+    res = replay_family(
+        args.circuits_dir,
+        angle_words=angle_words,
+        num_valid=args.num_valid,
+        shots_per_address=args.shots,
+        seed=args.seed,
+    )
+    print(
+        json.dumps(
+            {
+                "passed": res.passed,
+                "reason": res.reason,
+                "details": res.details,
             },
             indent=2,
         )
@@ -144,6 +187,33 @@ def cmd_verify(args):
 
 
 def cmd_cost(args):
+    if getattr(args, "from_verify", None):
+        from xaglab.verify.cost import cost_from_verify
+
+        try:
+            parsed = cost_from_verify(args.from_verify)
+        except Exception as exc:
+            print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, indent=2))
+            return 1
+        model = parsed.pop("model", None)
+        out = dict(parsed)
+        if model is not None:
+            out["T_angles"] = model.T_angles
+            out["T_total_model"] = model.T_total
+            out["score_model"] = model.score
+            out["sensitivity_per_ccx"] = model.score_sensitivity_per_ccx()
+            if getattr(args, "dL", None) is not None:
+                from xaglab.verify.cost import score_impact
+
+                out["impact"] = score_impact(
+                    model.L, args.dL, model.Q_total, model.T_rest, model.lambda_eff
+                )
+            if getattr(args, "target_score", None) is not None:
+                out["required_L_for_target"] = model.required_L_for_target(args.target_score)
+        print(json.dumps(out, indent=2, default=str))
+        return 0
+    if args.Q is None or args.Trest is None or args.L is None or args.lam is None:
+        raise SystemExit("cost requires --Q --Trest --L --lambda or --from-verify")
     m = CostModel(args.Q, args.Trest, args.lam, Lambda=args.lam, L=args.L)
     print(
         json.dumps(
@@ -240,22 +310,27 @@ def cmd_search(args):
     cfg = LNSConfig(
         seed=args.seed,
         budget_cpu_hours=args.budget_cpu_hours,
-        checkpoint_path=args.checkpoint,
+        checkpoint_path=args.checkpoint or "xaglab_lns.ckpt.json",
+        log_path=args.log or "xaglab_lns.log.json",
         resume=args.resume,
         num_workers=2,
+        enforce_d0=args.enforce_d0,
     )
-    # load IR
     if args.ir.endswith(".ir.json"):
         ir = XAGIR.from_json(path=args.ir)
     else:
         ir = lift_circuit(args.ir)
-    # build target from kickmix of the original kmb if available
+    valid_rows = int(args.valid_rows)
     care = CareMask.all_cared(ir.m_sel, ir.n_output_bits)
-    import tempfile
-
+    naddrs = 1 << ir.m_sel
+    for a in range(min(valid_rows, naddrs), naddrs):
+        for o in range(ir.n_output_bits):
+            care.set(a, o, False)
     tmp_kmb = tempfile.mktemp(suffix=".kmb")
     emit(ir, tmp_kmb)
-    target = target_table_from_kickmix(tmp_kmb, seed=args.seed, num_valid=1 << ir.m_sel)
+    target = target_table_from_kickmix(
+        tmp_kmb, seed=args.seed, num_valid=min(valid_rows, naddrs)
+    )
     os.unlink(tmp_kmb)
     best, obj = run_lns(
         ir,
@@ -263,15 +338,16 @@ def cmd_search(args):
         care,
         seed=args.seed,
         budget_cpu_hours=args.budget_cpu_hours,
-        checkpoint_path=args.checkpoint,
+        checkpoint_path=cfg.checkpoint_path,
         resume=args.resume,
+        enforce_d0=args.enforce_d0,
     )
     print("search best objective:", obj)
     print("best nodes:", len(best.nodes) if best else None)
     print("best hash:", best.stable_hash() if best else None)
-    # Report ledger status
-    from pathlib import Path
-
+    if args.out and best is not None:
+        best.to_json(args.out)
+        print("wrote", args.out)
     ledger = Path(cfg.ledger_path)
     if ledger.exists():
         print("negative-results ledger:", ledger)
@@ -333,6 +409,140 @@ def cmd_gauge(args):
     return 0
 
 
+def cmd_pebble(args):
+    ir = _load_ir(args.ir)
+    from xaglab.synth.pebble import PebbleConfig, apply_schedule, pebble
+
+    cfg = PebbleConfig(
+        max_live=args.max_live,
+        allow_remat=(args.remat != "none"),
+        strategy=args.strategy,
+        valid_rows=args.valid_rows,
+    )
+    res = pebble(ir, cfg)
+    sched = apply_schedule(ir, res, cfg)
+    if args.out:
+        sched.to_json(args.out)
+    summary = res.summary()
+    summary["out"] = args.out
+    summary["validation"] = sched.validate(width=128)
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_merge_dc(args):
+    ir = _load_ir(args.ir)
+    prev = None
+    if args.prev_word:
+        prev = np.load(args.prev_word)
+    care = None
+    from xaglab.synth.dc_merge import merge_dc
+
+    res = merge_dc(ir, prev, valid_rows=args.valid_rows, care_mask=care)
+    if args.out:
+        res.ir.to_json(args.out)
+    report = res.to_report()
+    if args.report:
+        Path(args.report).write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_schedule(args):
+    ir = _load_ir(args.ir)
+    from xaglab.synth.schedule import schedule_with_pressure
+
+    sched, res = schedule_with_pressure(
+        ir,
+        max_live=args.max_live,
+        strategy=args.strategy,
+        trace_path=args.trace,
+        valid_rows=args.valid_rows,
+    )
+    if args.out:
+        sched.to_json(args.out)
+    summary = res.summary()
+    summary["out"] = args.out
+    summary["trace"] = args.trace
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_cse(args):
+    from xaglab.synth.cse import cse_slots
+
+    irs = [_load_ir(p) for p in args.irs]
+    res = cse_slots(irs, valid_rows=args.valid_rows)
+    if args.out_dir:
+        outd = Path(args.out_dir)
+        outd.mkdir(parents=True, exist_ok=True)
+        for i, ir in enumerate(res.irs):
+            ir.to_json(str(outd / f"slot_{i}.ir.json"))
+    if args.report:
+        Path(args.report).write_text(json.dumps(res.summary(), indent=2))
+    print(json.dumps(res.summary(), indent=2))
+    return 0
+
+
+def cmd_analyze_carry(args):
+    from xaglab.synth.carry import analyze_carry
+
+    ir = _load_ir(args.ir)
+    rep = analyze_carry(ir)
+    d = rep.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(d, indent=2))
+    print(json.dumps(d, indent=2))
+    return 0
+
+
+def cmd_ablate(args):
+    from xaglab.synth.ablate import ablate
+
+    path = Path(args.ir)
+    if path.is_dir():
+        paths = sorted(path.glob("*.ir.json"))
+        irs = [XAGIR.from_json(path=str(p)) for p in paths]
+    else:
+        irs = [_load_ir(str(path))]
+    toggles = [t.strip() for t in args.toggles.split(",") if t.strip()]
+    rows = ablate(
+        irs,
+        toggles=toggles,
+        valid_rows=args.valid_rows,
+        max_live=args.max_live,
+    )
+    table = [r.to_dict() for r in rows]
+    if args.out:
+        Path(args.out).write_text(json.dumps(table, indent=2))
+    print(json.dumps(table, indent=2))
+    return 0
+
+
+def cmd_package(args):
+    from xaglab.synth.package import package_slots
+
+    irs_arg = args.irs
+    res = package_slots(
+        irs_arg,
+        args.out,
+        factorization=args.factorization,
+        seed=args.seed,
+        shots=args.shots,
+        max_live=args.max_live,
+        verify_official=not args.no_official,
+        allow_fail=args.allow_fail,
+    )
+    print(json.dumps({
+        "passed": res.passed,
+        "out_zip": res.out_zip,
+        "reasons": res.reasons,
+        "total_ccx": res.manifest.get("total_ccx"),
+        "score": res.manifest.get("score"),
+    }, indent=2))
+    return 0 if res.passed else 1
+
+
 def _version():
     import xaglab
 
@@ -351,7 +561,16 @@ def main(argv=None):
     p = sub.add_parser("emit")
     p.add_argument("ir")
     p.add_argument("out")
+    p.add_argument("--incremental", action="store_true")
+    p.add_argument("--cache-dir", default=".xaglab_cache")
     p.set_defaults(func=cmd_emit)
+    p = sub.add_parser("replay-family")
+    p.add_argument("circuits_dir")
+    p.add_argument("--factorization", default=None)
+    p.add_argument("--num-valid", type=int, default=1219)
+    p.add_argument("--shots", type=int, default=64)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_replay_family)
     p = sub.add_parser("replay")
     p.add_argument("input")
     p.add_argument("--table", default=None)
@@ -367,13 +586,14 @@ def main(argv=None):
     p.add_argument("--shots", type=int, default=64)
     p.set_defaults(func=cmd_verify)
     p = sub.add_parser("cost")
-    p.add_argument("--Q", type=int, required=True)
-    p.add_argument("--Trest", type=float, required=True)
-    p.add_argument("--L", type=float, required=True)
-    p.add_argument("--lambda", dest="lam", type=float, required=True)
+    p.add_argument("--Q", type=int, default=None)
+    p.add_argument("--Trest", type=float, default=None)
+    p.add_argument("--L", type=float, default=None)
+    p.add_argument("--lambda", dest="lam", type=float, default=None)
     p.add_argument("--target-score", type=float, default=None)
     p.add_argument("--dL", type=float, default=None)
     p.add_argument("--dLambda", type=float, default=None)
+    p.add_argument("--from-verify", default=None)
     p.set_defaults(func=cmd_cost)
     p = sub.add_parser("deficit")
     p.add_argument("ir")
@@ -389,12 +609,67 @@ def main(argv=None):
     p.add_argument("--budget-cpu-hours", type=float, default=1.0)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--checkpoint", default=None)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--log", default=None)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--out", default=None)
+    p.add_argument("--valid-rows", type=int, default=1219)
+    p.add_argument("--enforce-d0", dest="enforce_d0", action="store_true", default=True)
+    p.add_argument("--allow-d-gt0", dest="enforce_d0", action="store_false")
     p.set_defaults(func=cmd_search)
     p = sub.add_parser("synth")
     p.add_argument("--table", required=True)
     p.add_argument("--mask", required=True)
     p.set_defaults(func=cmd_synth)
+    p = sub.add_parser("pebble")
+    p.add_argument("ir")
+    p.add_argument("--max-live", type=int, default=82)
+    p.add_argument("--remat", choices=["auto", "none"], default="auto")
+    p.add_argument("--strategy", default="su")
+    p.add_argument("--valid-rows", type=int, default=None)
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_pebble)
+    p = sub.add_parser("merge-dc")
+    p.add_argument("ir")
+    p.add_argument("--prev-word", default=None)
+    p.add_argument("--valid-rows", type=int, default=1219)
+    p.add_argument("--out", default=None)
+    p.add_argument("--report", default=None)
+    p.set_defaults(func=cmd_merge_dc)
+    p = sub.add_parser("schedule")
+    p.add_argument("ir")
+    p.add_argument("--max-live", type=int, default=82)
+    p.add_argument("--strategy", default="su")
+    p.add_argument("--valid-rows", type=int, default=None)
+    p.add_argument("--trace", default=None)
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_schedule)
+    p = sub.add_parser("cse")
+    p.add_argument("irs", nargs="+")
+    p.add_argument("--valid-rows", type=int, default=1219)
+    p.add_argument("--out-dir", default=None)
+    p.add_argument("--report", default=None)
+    p.set_defaults(func=cmd_cse)
+    p = sub.add_parser("analyze-carry")
+    p.add_argument("ir")
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_analyze_carry)
+    p = sub.add_parser("ablate")
+    p.add_argument("ir")
+    p.add_argument("--toggles", default="remat,dc_merge,cse,su_order")
+    p.add_argument("--valid-rows", type=int, default=1219)
+    p.add_argument("--max-live", type=int, default=82)
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_ablate)
+    p = sub.add_parser("package")
+    p.add_argument("--irs", required=True)
+    p.add_argument("--factorization", default=None)
+    p.add_argument("--out", required=True)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--shots", type=int, default=64)
+    p.add_argument("--max-live", type=int, default=82)
+    p.add_argument("--no-official", action="store_true")
+    p.add_argument("--allow-fail", action="store_true")
+    p.set_defaults(func=cmd_package)
     p = sub.add_parser("bench")
     p.set_defaults(func=cmd_bench)
     p = sub.add_parser("gauge")

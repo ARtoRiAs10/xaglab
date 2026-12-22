@@ -151,6 +151,8 @@ class XAGIR:
     # raw gate sequence (for bit-exact extract/emit round-trip)
     ops: list = field(default_factory=list)
     register_layout: dict = field(default_factory=dict)  # name -> [qubit ids]
+    # optional phase sidecar (phase ops / corrections not represented in XAG)
+    phase_ops: list = field(default_factory=list)
     # derived / cached
     _node_tables: list[np.ndarray] | None = None  # packed node output tables
 
@@ -211,6 +213,7 @@ class XAGIR:
             "outputs": [o.to_dict() for o in self.outputs],
             "ops": self.ops,
             "register_layout": self.register_layout,
+            "phase_ops": self.phase_ops,
         }
 
     @classmethod
@@ -225,6 +228,7 @@ class XAGIR:
         ir.outputs = [AffineForm.from_dict(o) for o in d.get("outputs", [])]
         ir.ops = d.get("ops", [])
         ir.register_layout = d.get("register_layout", {})
+        ir.phase_ops = d.get("phase_ops", [])
         return ir
 
     def to_json(self, path: str | None = None) -> str:

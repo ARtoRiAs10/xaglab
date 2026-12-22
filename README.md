@@ -174,7 +174,10 @@ See [`docs/PERF.md`](docs/PERF.md) "What is NOT implemented / known risks":
 - Complete phase fixup synthesis
 - Emitter X-conjugation / schedule-driven workspace reuse
 
-These are tracked as known gaps, not bugs.
+These are tracked as known gaps, not bugs. See
+[`IMPROVEMENT_SUGGESTIONS.md`](IMPROVEMENT_SUGGESTIONS.md) for the full
+prioritized improvement proposal, specifications, CLI sketches, and acceptance
+tests for closing them.
 
 ## Project status
 

@@ -1,4 +1,4 @@
-from . import exact, phase, sat_encoder, schedule, signflip
+from . import dc_merge, exact, pebble, phase, sat_encoder, schedule, signflip
 from .lns import LNS, LNSConfig, MoveResult, run_lns
 
 __all__ = [
@@ -11,4 +11,6 @@ __all__ = [
     "phase",
     "exact",
     "sat_encoder",
+    "dc_merge",
+    "pebble",
 ]

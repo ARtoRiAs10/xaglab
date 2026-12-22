@@ -1,0 +1,1 @@
+{"config": {"seed": 1, "budget_cpu_hours": 0.001, "max_its": 100000, "tabu_tenure": 50, "sa_temp0": 1.0, "sa_cooling": 0.999, "num_workers": 2, "wmax": 82}, "best_objective": [244, 0, 162], "best_hash": "10a59806516ac3973024275c211d16eaf7d44c860069d99e7b4bb6fee2d91c35", "wall_seconds": 4.177093029022217, "iterations": 6, "improved": false, "timestamp": 1797958608.812027}

@@ -52,6 +52,8 @@ class LNSConfig:
     ledger_path: str = "xaglab_negative_ledger.jsonl"
     num_workers: int = 2
     wmax: int = 82
+    enforce_d0: bool = True
+    move_classes: tuple = ("delete_node", "delete_pair", "flip_control", "output_product_restructure", "swap_cache")
 
 
 @dataclass
@@ -114,6 +116,9 @@ class LNS:
         self.accepted = 0
         self.rejected = 0
         self.ledger = NegativeResultsLedger(self.cfg.ledger_path)
+        self._cared_cache = None
+        self._B_rows_cache = None
+        self._T_rows_cache = None
 
     # ---------- objective ----------
     def objective(self, ir):
@@ -145,31 +150,140 @@ class LNS:
                 if (a >> i) & 1:
                     words[a >> 6] = np.uint64(words[a >> 6] | (np.uint64(1) << (a & 63)))
             B_rows.append(cols_of(words))
+        B_rows.append(list(range(ncols)))  # constant-1 row
         P_rows = [cols_of(tables[k]) for k in range(n_node_tables)]
         P_rows = [r for r in P_rows if r]
         T_rows = [cols_of(tables[n_node_tables + b]) for b in range(ir.n_output_bits)]
         T_rows = [r for r in T_rows if r]
         return compute_deficit(ncols, B_rows, P_rows, T_rows, list(range(ncols))).D
 
-    # ---------- copy / propose ----------
-    def _copy(self, ir):
-        return XAGIR.from_dict(ir.to_dict())
+    # ---------- target / GF(2) helpers ----------
+    def _cared(self):
+        if self._cared_cache is not None:
+            return self._cared_cache
+        naddrs = 1 << self.target_tables[0].m
+        if self.care_mask is not None and hasattr(self.care_mask, "cared_addresses"):
+            cared = sorted(a for a in self.care_mask.cared_addresses() if a < naddrs)
+        else:
+            cared = list(range(naddrs))
+        self._cared_cache = cared
+        return cared
 
-    def propose(self, ir):
-        new = self._copy(ir)
-        mv = self.rng.choice(["delete_node", "replace_node", "flip_control", "swap_cache"])
-        key = mv
-        nodes = new.nodes
-        deleted_id = None
-        if mv == "delete_node" and nodes:
-            idx = self.rng.randrange(len(nodes))
-            key = f"delete_node:{nodes[idx].node_id}"
-            deleted_id = nodes[idx].node_id
-            nodes.pop(idx)
-            for i, n in enumerate(nodes):
+    def _solver_rows(self, ir):
+        cared = self._cared()
+        ncols = len(cared)
+        a2c = {a: i for i, a in enumerate(cared)}
+        naddrs = 1 << ir.m_sel
+        nwords = (naddrs + 63) // 64
+
+        def cols_of_packed(words):
+            cols = []
+            for a in cared:
+                if int((words[a >> 6] >> (a & 63)) & 1):
+                    cols.append(a2c[a])
+            return cols
+
+        if self._B_rows_cache is None or self._B_rows_cache[0] != ir.m_sel:
+            B_rows = []
+            for i in range(ir.m_sel):
+                words = np.zeros(nwords, dtype=np.uint64)
+                for a in cared:
+                    if (a >> i) & 1:
+                        words[a >> 6] = np.uint64(
+                            words[a >> 6] | (np.uint64(1) << (a & 63))
+                        )
+                B_rows.append(cols_of_packed(words))
+            B_rows.append(list(range(ncols)))  # constant-1 row
+            self._B_rows_cache = (ir.m_sel, B_rows)
+        if self._T_rows_cache is None:
+            T_rows = []
+            for b in range(ir.n_output_bits):
+                words = self.target_tables[b].words if b < len(self.target_tables) else None
+                T_rows.append(cols_of_packed(words) if words is not None else [])
+            self._T_rows_cache = T_rows
+        return ncols, self._B_rows_cache[1], self._T_rows_cache, cols_of_packed
+
+    def _rewrite_outputs(self, new):
+        """Rewrite output affine forms as a GF(2) combination of current nodes."""
+        from xaglab.synth.linear import solve_row_coefficients
+
+        tried = new.evaluate_all()
+        n_nodes = len(new.nodes)
+        ncols, B_rows, T_rows, cols_of = self._solver_rows(new)
+        P_rows = []
+        for k in range(n_nodes):
+            P_rows.append(cols_of(tried[k]))
+        care_cols = list(range(ncols))
+        try:
+            sol = solve_row_coefficients(B_rows, P_rows, T_rows, care_cols)
+        except Exception:
+            return False
+        if any(not ok for _c, ok in sol):
+            return False
+        from xaglab.xag import AffineForm
+
+        new.outputs = []
+        nB = len(B_rows)
+        for b, (coeffs, _ok) in enumerate(sol):
+            form = AffineForm()
+            for c in coeffs:
+                if c < new.m_sel:
+                    form.addr_mask ^= 1 << c
+                elif c == new.m_sel:
+                    form.const ^= 1
+                else:
+                    nid = c - nB
+                    if nid < n_nodes:
+                        form.node_mask ^= 1 << nid
+            new.set_output(b, form)
+        for node in new.nodes:
+            node.fanout_mask = 0
+        for b, form in enumerate(new.outputs):
+            nm = form.node_mask
+            k = 0
+            while nm:
+                if nm & 1 and k < n_nodes:
+                    new.nodes[k].fanout_mask |= 1 << b
+                nm >>= 1
+                k += 1
+        new._invalidate_cache()
+        return self._tables_match_target(new)
+
+    def _tables_match_target(self, ir):
+        tables = ir.evaluate_all()
+        n = len(ir.nodes)
+        cared = self._cared()
+        for b in range(min(ir.n_output_bits, len(self.target_tables))):
+            got = tables[n + b]
+            want = self.target_tables[b].words
+            for a in cared:
+                g = int((got[a >> 6] >> (a & 63)) & 1)
+                w = int((want[a >> 6] >> (a & 63)) & 1)
+                if g != w:
+                    return False
+        return True
+
+    def _sink_nodes(self, ir):
+        used = set()
+        for node in ir.nodes:
+            for form in (node.A, node.B):
+                nm = form.node_mask
+                k = 0
+                while nm:
+                    if nm & 1:
+                        used.add(k)
+                    nm >>= 1
+                    k += 1
+        return [i for i in range(len(ir.nodes)) if i not in used]
+
+    def _delete_ids(self, ir, ids):
+        for deleted_id in sorted(set(ids), reverse=True):
+            if deleted_id < 0 or deleted_id >= len(ir.nodes):
+                continue
+            ir.nodes.pop(deleted_id)
+            for i, n in enumerate(ir.nodes):
                 n.node_id = i
-            # remap node_mask bits > deleted_id down by one
-            for n in nodes:
+            for n in ir.nodes:
                 for form in (n.A, n.B):
                     nm = form.node_mask
                     new_mask = 0
@@ -178,14 +292,12 @@ class LNS:
                         if nm & 1:
                             if k > deleted_id:
                                 new_mask |= 1 << (k - 1)
-                            elif k == deleted_id:
-                                pass
-                            else:
+                            elif k < deleted_id:
                                 new_mask |= 1 << k
                         nm >>= 1
                         k += 1
                     form.node_mask = new_mask
-            for o in new.outputs:
+            for o in ir.outputs:
                 nm = o.node_mask
                 new_mask = 0
                 k = 0
@@ -193,21 +305,37 @@ class LNS:
                     if nm & 1:
                         if k > deleted_id:
                             new_mask |= 1 << (k - 1)
-                        elif k == deleted_id:
-                            pass
-                        else:
+                        elif k < deleted_id:
                             new_mask |= 1 << k
                     nm >>= 1
                     k += 1
                 o.node_mask = new_mask
-            new._invalidate_cache()
-        elif mv == "replace_node" and nodes:
-            n = self.rng.choice(nodes)
-            form = self.rng.choice([n.A, n.B])
-            bit = self.rng.randrange(new.m_sel)
-            form.addr_mask ^= 1 << bit
-            key = f"replace_node:{n.node_id}:{bit}"
-            new._invalidate_cache()
+        ir._invalidate_cache()
+
+    # ---------- copy / propose ----------
+    def _copy(self, ir):
+        return XAGIR.from_dict(ir.to_dict())
+
+    def propose(self, ir):
+        new = self._copy(ir)
+        classes = [m for m in self.cfg.move_classes if m]
+        mv = self.rng.choice(classes)
+        key = mv
+        nodes = new.nodes
+        changed = False
+        if mv == "delete_node" and nodes:
+            sinks = self._sink_nodes(new)
+            idx = self.rng.choice(sinks) if sinks else self.rng.randrange(len(nodes))
+            key = f"delete_node:{idx}"
+            self._delete_ids(new, [idx])
+            changed = True
+        elif mv == "delete_pair" and len(nodes) >= 2:
+            sinks = self._sink_nodes(new)
+            pool = sinks if len(sinks) >= 2 else list(range(len(nodes)))
+            ids = self.rng.sample(pool, min(2, len(pool)))
+            key = "delete_pair:" + ":".join(str(i) for i in sorted(ids))
+            self._delete_ids(new, ids)
+            changed = True
         elif mv == "flip_control" and nodes:
             n = self.rng.choice(nodes)
             form = self.rng.choice([n.A, n.B])
@@ -215,18 +343,42 @@ class LNS:
             form.addr_mask ^= 1 << bit
             key = f"flip_control:{n.node_id}:{bit}"
             new._invalidate_cache()
+            changed = True
+        elif mv == "output_product_restructure" and nodes:
+            # Re-solve outputs against the current product basis using a node
+            # subset shuffle to obtain a different (function-equivalent) form.
+            sinks = self._sink_nodes(new)
+            if sinks:
+                idx = self.rng.choice(sinks)
+                key = f"output_product_restructure:{idx}"
+                self._delete_ids(new, [idx])
+                changed = True
+            else:
+                new._invalidate_cache()
+                changed = True
         elif mv == "swap_cache" and nodes:
             n = self.rng.choice(nodes)
             bit = self.rng.randrange(new.n_output_bits)
             n.fanout_mask ^= 1 << bit
             key = f"swap_cache:{n.node_id}:{bit}"
             new._invalidate_cache()
+            return new, key
+        if changed:
+            ok = self._rewrite_outputs(new)
+            if not ok:
+                # keep candidate infeasible (D>0) so enforce_d0 rejects it
+                new._invalidate_cache()
         return new, key
 
     # ---------- accept ----------
     def accept(self, cur, new, iteration):
         obj_new = self.objective(new)
         obj_cur = self.objective(cur)
+        if self.cfg.enforce_d0:
+            if obj_new[1] != 0:
+                return MoveResult(False, obj_cur, "rejected:D>0")
+            if not self._tables_match_target(new):
+                return MoveResult(False, obj_cur, "rejected:replay")
         if obj_new < obj_cur:
             return MoveResult(True, obj_new, "better")
         T = max(self.cfg.sa_temp0 * (self.cfg.sa_cooling**iteration), 1e-6)
@@ -420,6 +572,8 @@ def run_lns(
     checkpoint_path="xaglab_lns.ckpt.json",
     resume=False,
     num_workers=2,
+    enforce_d0=True,
+    move_classes=None,
 ):
     from xaglab.verify import target_table_from_kickmix  # noqa: F401  (kept for API)
 
@@ -429,5 +583,7 @@ def run_lns(
         checkpoint_path=checkpoint_path,
         resume=resume,
         num_workers=num_workers,
+        enforce_d0=enforce_d0,
+        move_classes=tuple(move_classes) if move_classes else LNSConfig.move_classes,
     )
     return LNS(ir, target_tables, care_mask, config=cfg).run()

@@ -1,0 +1,12 @@
+{
+  "agent": "A",
+  "status": "running",
+  "current_task": "A1_lns_search",
+  "progress": {
+    "slot": 0,
+    "seed": 42,
+    "budget_hours": 0.1
+  },
+  "last_update": "2026-12-22T15:11:53Z",
+  "next_action": "continue"
+}

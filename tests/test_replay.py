@@ -21,8 +21,7 @@ SLOT0 = "/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_0.kmb"
 
 # Skip tests if public circuit files are not available
 pytestmark = pytest.mark.skipif(
-    not os.path.exists(SLOT0),
-    reason="public circuit files not available"
+    not os.path.exists(SLOT0), reason="public circuit files not available"
 )
 
 

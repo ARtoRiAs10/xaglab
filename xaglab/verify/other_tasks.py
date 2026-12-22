@@ -14,7 +14,6 @@ import math
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 VERIFIER_ROOT = "/tmp/qcc_comp/verifiers"
 INVSQRT_VERIFIER = f"{VERIFIER_ROOT}/invsqrt/verify_submission_invsqrt.py"

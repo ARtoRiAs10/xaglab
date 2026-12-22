@@ -494,7 +494,6 @@ class LNS:
                                 "wall": time.time() - self.start_time,
                             }
                         )
-                    self.rejected += 1
                 else:
                     self.rejected += 1
 

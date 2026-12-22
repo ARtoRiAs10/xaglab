@@ -213,6 +213,56 @@ def test_symbolic_phase_checker_catches_missing_fixup():
     assert not check_phase_ir(ir, valid_rows=1219).passed
 
 
+@pytest.mark.skipif(
+    not os.path.exists("/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_2.kmb"),
+    reason="public circuits unavailable",
+)
+def test_fresh_pebble_real_merged_ir_phase_and_live():
+    from xaglab.extract import lift_circuit
+
+    ir = lift_circuit("/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_2.kmb")
+    r = merge_dc(ir, None, valid_rows=1219)
+    assert r.ccx_saved == 1
+    assert r.ir.ops == []  # merged IR must not carry stale gate ops
+    res = pebble(r.ir, PebbleConfig(max_live=82))
+    assert res.mode == "fresh"
+    assert res.peak_live <= 82
+    sched = apply_schedule(r.ir, res)
+    assert not sched.validate(width=128)
+    assert check_phase_ir(sched, valid_rows=1219).passed
+
+
+def test_dc_merge_clears_stale_ops():
+    ir = _small_ir()
+    ir.ops = [{"kind": "CCX", "q": [0, 1, 46], "b": None, "step": 0, "node": 0}]
+    r = merge_dc(ir, None, valid_rows=8)
+    assert r.ccx_saved >= 1
+    assert r.ir.ops == []
+
+
+def test_longer_d0_lns_budget(tmp_path):
+    ir = _small_ir()
+    tables = ir.evaluate_all()
+    n = len(ir.nodes)
+    target = [PackedTable(ir.m_sel, t) for t in tables[n:]]
+    care = CareMask.all_cared(ir.m_sel, ir.n_output_bits)
+    cfg = LNSConfig(
+        seed=7,
+        max_its=100,
+        budget_cpu_hours=1.0,
+        checkpoint_path=str(tmp_path / "ckpt2.json"),
+        log_path=str(tmp_path / "log2.json"),
+        ledger_path=str(tmp_path / "ledger2.jsonl"),
+        num_workers=1,
+        enforce_d0=True,
+    )
+    lns = LNS(ir, target, care, cfg)
+    best, obj = lns.run()
+    assert obj[1] == 0
+    assert lns._tables_match_target(best)
+    assert len(best.nodes) < len(ir.nodes)
+
+
 def test_signflip_generate_small():
     m = 3
     d0 = np.zeros(8, dtype=bool)
@@ -254,7 +304,6 @@ def test_replay_family_catches_bad_phase():
 def test_word_symbolic_zero_detection():
     from xaglab.synth.symbolic import (
         WordForm,
-        identify_zero_nodes,
         product_identically_zero,
     )
 

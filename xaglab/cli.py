@@ -307,6 +307,9 @@ def cmd_anatomy(args):
 
 
 def cmd_search(args):
+    moves = None
+    if args.move_classes:
+        moves = tuple(m.strip() for m in args.move_classes.split(",") if m.strip())
     cfg = LNSConfig(
         seed=args.seed,
         budget_cpu_hours=args.budget_cpu_hours,
@@ -315,6 +318,8 @@ def cmd_search(args):
         resume=args.resume,
         num_workers=2,
         enforce_d0=args.enforce_d0,
+        max_its=args.max_its if args.max_its is not None else 100000,
+        move_classes=moves or LNSConfig.move_classes,
     )
     if args.ir.endswith(".ir.json"):
         ir = XAGIR.from_json(path=args.ir)
@@ -341,6 +346,7 @@ def cmd_search(args):
         checkpoint_path=cfg.checkpoint_path,
         resume=args.resume,
         enforce_d0=args.enforce_d0,
+        move_classes=moves,
     )
     print("search best objective:", obj)
     print("best nodes:", len(best.nodes) if best else None)
@@ -348,6 +354,18 @@ def cmd_search(args):
     if args.out and best is not None:
         best.to_json(args.out)
         print("wrote", args.out)
+    if getattr(args, "validate_replay", False) and best is not None:
+        from xaglab.synth.pebble import PebbleConfig, apply_schedule, pebble
+
+        pr = pebble(best, PebbleConfig(max_live=cfg.wmax, valid_rows=valid_rows))
+        sched = apply_schedule(best, pr)
+        tmpv = tempfile.mktemp(suffix=".kmb")
+        emit(sched, tmpv)
+        rv = replay_circuit(
+            tmpv, target=target, num_valid=min(valid_rows, naddrs), seed=args.seed
+        )
+        os.unlink(tmpv)
+        print("validated replay:", rv.passed, rv.reason)
     ledger = Path(cfg.ledger_path)
     if ledger.exists():
         print("negative-results ledger:", ledger)
@@ -442,6 +460,19 @@ def cmd_merge_dc(args):
     if args.out:
         res.ir.to_json(args.out)
     report = res.to_report()
+    if getattr(args, "emit_kmb", None):
+        from xaglab.synth.pebble import PebbleConfig, apply_schedule, pebble
+
+        cfg = PebbleConfig(max_live=args.max_live, valid_rows=args.valid_rows)
+        pr = pebble(res.ir, cfg)
+        sched = apply_schedule(res.ir, pr, cfg)
+        emit(sched, args.emit_kmb)
+        if args.out:
+            sched.to_json(args.out)
+        report["emitted_ccx"] = pr.ccx_count
+        report["emitted_peak_live"] = pr.peak_live
+        report["emitted_mode"] = pr.mode
+        report["emitted_kmb"] = args.emit_kmb
     if args.report:
         Path(args.report).write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
@@ -473,14 +504,32 @@ def cmd_cse(args):
 
     irs = [_load_ir(p) for p in args.irs]
     res = cse_slots(irs, valid_rows=args.valid_rows)
-    if args.out_dir:
-        outd = Path(args.out_dir)
+    outd = Path(args.out_dir) if args.out_dir else None
+    emitted = []
+    if args.emit_dir:
+        from xaglab.synth.pebble import PebbleConfig, apply_schedule, pebble
+
+        emd = Path(args.emit_dir)
+        emd.mkdir(parents=True, exist_ok=True)
+        for i, ir in enumerate(res.irs):
+            cfg = PebbleConfig(max_live=args.max_live, valid_rows=args.valid_rows)
+            pr = pebble(ir, cfg)
+            sched = apply_schedule(ir, pr, cfg)
+            emit(sched, str(emd / f"slot_{i}.kmb"))
+            emitted.append(
+                {"slot": i, "mode": pr.mode, "ccx": pr.ccx_count, "peak_live": pr.peak_live}
+            )
+    if outd:
         outd.mkdir(parents=True, exist_ok=True)
         for i, ir in enumerate(res.irs):
             ir.to_json(str(outd / f"slot_{i}.ir.json"))
+    summary = res.summary()
+    if emitted:
+        summary["emitted"] = emitted
+        summary["total_emitted_ccx"] = sum(e["ccx"] for e in emitted)
     if args.report:
-        Path(args.report).write_text(json.dumps(res.summary(), indent=2))
-    print(json.dumps(res.summary(), indent=2))
+        Path(args.report).write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary, indent=2))
     return 0
 
 
@@ -613,6 +662,9 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", default=None)
     p.add_argument("--valid-rows", type=int, default=1219)
+    p.add_argument("--max-its", type=int, default=None)
+    p.add_argument("--move-classes", default=None)
+    p.add_argument("--validate-replay", action="store_true")
     p.add_argument("--enforce-d0", dest="enforce_d0", action="store_true", default=True)
     p.add_argument("--allow-d-gt0", dest="enforce_d0", action="store_false")
     p.set_defaults(func=cmd_search)
@@ -634,6 +686,8 @@ def main(argv=None):
     p.add_argument("--valid-rows", type=int, default=1219)
     p.add_argument("--out", default=None)
     p.add_argument("--report", default=None)
+    p.add_argument("--emit-kmb", default=None)
+    p.add_argument("--max-live", type=int, default=82)
     p.set_defaults(func=cmd_merge_dc)
     p = sub.add_parser("schedule")
     p.add_argument("ir")
@@ -647,6 +701,8 @@ def main(argv=None):
     p.add_argument("irs", nargs="+")
     p.add_argument("--valid-rows", type=int, default=1219)
     p.add_argument("--out-dir", default=None)
+    p.add_argument("--emit-dir", default=None)
+    p.add_argument("--max-live", type=int, default=82)
     p.add_argument("--report", default=None)
     p.set_defaults(func=cmd_cse)
     p = sub.add_parser("analyze-carry")

@@ -101,11 +101,13 @@ def rewrite_ir(ir: XAGIR, rep_of: dict[int, int], drop: set[int]) -> XAGIR:
         f = form.clone()
         f.node_mask = map_node_mask(form.node_mask, rep_of, old_to_new)
         new_ir.outputs.append(f)
-    # recompute fanout masks and preserve ops only if no nodes dropped
-    if not drop and len(kept) == len(ir.nodes):
+    # If nodes were dropped the recorded gate sequence is stale: clear it so
+    # emitters/pebble recompile from the optimized DAG instead of replaying
+    # the old CCX count.
+    if not drop:
         new_ir.ops = list(ir.ops)
-    elif ir.ops:
-        new_ir.ops = list(ir.ops)
+    else:
+        new_ir.ops = []
     for node in new_ir.nodes:
         node.fanout_mask = 0
     for bit, form in enumerate(new_ir.outputs):

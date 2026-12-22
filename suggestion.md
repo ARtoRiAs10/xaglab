@@ -34,15 +34,26 @@ cannot detect faults that appear on non-zero inputs or in HMR phase kickback.
    now runs `replay_family` on 15-slot families and records it in the manifest.
 2. **DONE (module) — phase-aware zero-gadget module:** sound symbolic zero
    test over selection + word inputs; public slots have 0 removable gadgets.
-3. **OPEN — fresh pebble compiler** still fails on real merged IR with
-   `KeyError: node not active while emitting form`.
+3. **DONE (functional) — fresh pebble compiler fixed:** no longer raises
+   `KeyError: node not active while emitting form` on real merged IR; emits a
+   phase-clean, replay-passing HMR/conditioned-Z/CZ circuit with `max_live=82`.
+   Rematerialization overhead can still exceed the original CCX count.
 4. **DONE — ablate projection fixed:** uses official cost surface
    `lambda_eff*(2L+6422)*405` and delta vs full `L=3220`; baseline now reports
    GM 33.7947 / score 244,109,794.94, not 43.75.
-5. **OPEN — longer D=0 LNS** on real slots.
-6. **OPEN — DC merge emission** (IR nodes reduce but `ops` unchanged).
-7. **OPEN — cross-slot CSE emission** (72 catalog duplicates but emitted CCX
-   unchanged).
+5. **DONE (tooling + validation) — longer D=0 LNS:** added `--max-its`,
+   `--move-classes`, and `--validate-replay` flags; longer synthetic runs
+   delete redundant nodes with replay-equivalence enforced. Real public slot0
+   short runs still found no single-node D=0 deletion.
+6. **DONE (emission path) — DC merge emission:** `rewrite_ir` clears stale
+   `ops` whenever nodes are merged; `merge-dc --emit-kmb` recompiles and emits
+   a replay-passing `.kmb` (phase-clean). Emitted CCX reflects merged nodes but
+   current remat/HMR emitter overhead may exceed baseline CCX.
+7. **DONE (emission path) — cross-slot CSE emission:** `cse_slots` reports
+   per-slot before/after CCX, clears stale ops on merged slots, and
+   `cse --emit-dir` emits fresh `.kmb` files. True physical qubit sharing
+   across separate circuits is not possible; only within-slot duplicate
+   products can reduce CCX.
 8. **DONE (experiment) — InvSqrt/DQI harness** now available in both xaglab and
    `research/invsqrt_dqi_projects`; quick official verifier runs PASS.
 

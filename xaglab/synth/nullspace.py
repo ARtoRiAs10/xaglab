@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from xaglab.synth.linear import solve_row_coefficients
-from xaglab.xag import AffineForm, XAGIR
+from xaglab.xag import XAGIR, AffineForm
 
 
 @dataclass
@@ -138,7 +138,7 @@ def simulate_node_samples(ir: XAGIR, valid_rows: int = 1219, word_samples: int =
     return node_masks, addr_masks, allones
 
 
-def rewrite_holds_on_samples(rw: "LinearRewrite", node_masks, addr_masks, const_mask) -> bool:
+def rewrite_holds_on_samples(rw: LinearRewrite, node_masks, addr_masks, const_mask) -> bool:
     if rw.node_id >= len(node_masks):
         return False
     rhs = const_mask if rw.const else 0

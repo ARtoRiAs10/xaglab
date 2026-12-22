@@ -181,6 +181,10 @@ def _preserved_result(ir: XAGIR, cfg: PebbleConfig, sel, words, ws) -> ScheduleR
     orig = _lift_recorded_ops(ir)
     if orig is None:
         return None
+    # Do not silently ignore IR-level reductions (merged/deleted nodes) by
+    # replaying the old gate sequence.
+    if len(ir.nodes) != len(orig.nodes):
+        return None
     try:
         t_ir = [np.asarray(x) for x in ir.evaluate_all()]
         t_op = [np.asarray(x) for x in orig.evaluate_all()]
@@ -241,6 +245,7 @@ class _FreshCompiler:
         self.remat_set: set[int] = set()
         self.extra_ccx = 0
         self.qubit_map: dict[int, int] = {}
+        self.next_hmr = 0
         self._output_emitted: set[int] = set()
         self.pressure: list[int] = []
         self.active: dict[int, int] = {}
@@ -285,10 +290,15 @@ class _FreshCompiler:
             self.deps[i] = sorted(set(ds))
             for d in self.deps[i]:
                 self.users.setdefault(d, []).append(i)
-        try:
-            order = pebbling_order(nodes, self.ir.m_sel, self.ir.n_output_bits, self.ir.outputs)
-        except Exception:
+        if self.cfg.strategy in ("topo", "original", "node_order"):
             order = list(range(n))
+        else:
+            try:
+                order = pebbling_order(
+                    nodes, self.ir.m_sel, self.ir.n_output_bits, self.ir.outputs
+                )
+            except Exception:
+                order = list(range(n))
         self.order = order
         self.pos = {nid: i for i, nid in enumerate(order)}
         self.last_use = {nid: self.pos[nid] for nid in range(n)}
@@ -350,15 +360,121 @@ class _FreshCompiler:
         self.pressure.append(p)
         return p
 
+    def _phase_fixup_ops(self, nid: int, q: int, outcome_bit: int):
+        """Return conditioned Z/CZ phase corrections cancelling HMR kickback.
+
+        The qubit holds f = A & B where A and B are affine forms over the
+        selection qubits and the *currently active* dependency node qubits.
+        Multiplying the two affine forms over GF(2) yields a degree <= 2
+        polynomial in those qubit states, which conditioned Z (linear terms)
+        and conditioned CZ (quadratic terms) cancel exactly.
+        Returns (ops, ok).  ok is False when the polynomial has a nonzero
+        constant term (global phase cannot be fixed without NEG).
+        """
+        node = self.ir.nodes[nid]
+        terms: dict[tuple[int, ...], int] = {}
+
+        def toggle(mono):
+            terms[mono] = terms.get(mono, 0) ^ 1
+
+        def form_terms(form: AffineForm):
+            qubits = []
+            am = form.addr_mask
+            i = 0
+            while am:
+                if am & 1:
+                    qubits.append(self.sel[i])
+                am >>= 1
+                i += 1
+            nm = form.node_mask
+            k = 0
+            while nm:
+                if nm & 1:
+                    if k not in self.active:
+                        raise RuntimeError(f"phase fixup dep {k} inactive")
+                    qubits.append(self.active[k])
+                nm >>= 1
+                k += 1
+            return int(form.const), qubits
+
+        ac, aq = form_terms(node.A)
+        bc, bq = form_terms(node.B)
+        if ac and bc:
+            toggle(())
+        if ac:
+            for v in bq:
+                toggle((v,))
+        if bc:
+            for v in aq:
+                toggle((v,))
+        for u in aq:
+            for v in bq:
+                if u == v:
+                    toggle((u,))
+                else:
+                    toggle(tuple(sorted((u, v))))
+
+        ops = []
+        if terms.get((), 0):
+            # Global phase (-1)^b: conjugate a conditioned Z on a scratch
+            # qubit prepared in |1> (returns scratch to |0>).
+            ops.append({"kind": "X", "q": [self.scratchA]})
+            ops.append({"kind": "Z", "q": [self.scratchA], "b": outcome_bit})
+            ops.append({"kind": "X", "q": [self.scratchA]})
+        for mono in sorted(terms):
+            if not terms[mono] or len(mono) == 0:
+                continue
+            if len(mono) == 1:
+                ops.append({"kind": "Z", "q": [mono[0]], "b": outcome_bit})
+            elif len(mono) == 2:
+                ops.append(
+                    {"kind": "CZ", "q": [mono[0], mono[1]], "b": outcome_bit}
+                )
+            else:
+                return [], False
+        return ops, True
+
+    def _free_node(self, nid: int):
+        if nid not in self.active:
+            return
+        q = self.active[nid]
+        if self.cfg.emit_hmr:
+            deps = set(self.deps[nid])
+            prot = set(deps) | {nid}
+            for d in sorted(deps):
+                if d not in self.active:
+                    self.ensure(d, set(), prot)
+            try:
+                fixups, ok = self._phase_fixup_ops(nid, q, self.next_hmr)
+            except Exception:
+                ok = False
+                fixups = []
+            if ok:
+                b = self.next_hmr
+                self.next_hmr += 1
+                self._add_op("HMR", [q], b=b, node=nid)
+                for fx in fixups:
+                    self._add_op(fx["kind"], fx["q"], b=fx.get("b"), node=nid)
+                del self.active[nid]
+                self.free.append(q)
+                self.free.sort()
+                return
+        self._uncompute_node(nid)
+
     def _uncompute_node(self, nid: int):
         if nid not in self.active:
             return
         node = self.ir.nodes[nid]
         q = self.active[nid]
-        # deps must be active
-        for d in self.deps[nid]:
+        deps = set(self.deps[nid])
+        prot = set(deps) | {nid}
+        for d in sorted(deps):
             if d not in self.active:
-                raise RuntimeError(f"cannot uncompute node {nid}: dep {d} inactive")
+                self.ensure(d, set(), prot)
+                if d not in self.active:
+                    raise RuntimeError(
+                        f"cannot rematerialize dep {d} to uncompute node {nid}"
+                    )
         eA = self._peel_form(node.A, self.scratchA)
         eB = self._peel_form(node.B, self.scratchB)
         self._add_op("CCX", [self.scratchA, self.scratchB, q], node=nid)
@@ -369,14 +485,23 @@ class _FreshCompiler:
         self.free.append(q)
         self.free.sort()
 
-    def _evict_one(self, current_pos: int, stack: set[int]):
+    def _active_has_consumer(self, nid: int) -> bool:
+        for u in self.users.get(nid, []):
+            if u in self.active:
+                return True
+        return False
+
+    def _evict_one(self, current_pos: int, protected: set[int]):
         if not self.cfg.allow_remat:
             raise RuntimeError("workspace exhausted and remat disabled")
         cands = []
         for nid in list(self.active):
-            if nid in stack:
+            if nid in protected:
                 continue
-            # deps must be active to uncompute without allocating a target
+            # We can uncompute a node even if it has active consumers: those
+            # consumers already hold their own value.  Its deps must be active
+            # to uncompute it; if none qualifies we try to rematerialize deps
+            # below.
             if any(d not in self.active for d in self.deps[nid]):
                 continue
             node = self.ir.nodes[nid]
@@ -387,34 +512,69 @@ class _FreshCompiler:
                 + bin(node.B.node_mask).count("1")
                 + 1
             )
-            future = self.last_use.get(nid, current_pos) > current_pos
-            # prefer evicting nodes with farthest last use and cheapest cost
-            cands.append((future, self.last_use.get(nid, -1), -cost, nid))
+            future = (
+                self.last_use.get(nid, current_pos) > current_pos
+                or self._active_has_consumer(nid)
+            )
+            cands.append((future, nid, cost))
         if not cands:
-            # fall back: any active node whose deps are active; else raise
-            raise RuntimeError("no evictable node (all active nodes have inactive deps)")
-        cands.sort(reverse=True)
-        future, _lu, _negcost, nid = cands[0]
+            # Try making an unprotected node's deps active first (recursive
+            # rematerialization) and evict that node.
+            for nid in sorted(self.active):
+                if nid in protected:
+                    continue
+                prot = set(protected) | {nid} | set(self.deps[nid])
+                try:
+                    for d in sorted(self.deps[nid]):
+                        if d not in self.active:
+                            self.ensure(d, set(), prot)
+                except Exception:
+                    continue
+                if all(d in self.active for d in self.deps[nid]):
+                    future = (
+                        self.last_use.get(nid, current_pos) > current_pos
+                        or self._active_has_consumer(nid)
+                    )
+                    if future:
+                        self.remat_set.add(nid)
+                    self._free_node(nid)
+                    return
+            raise RuntimeError(
+                "no evictable node (workspace cap too small or dependency cycle)"
+            )
+        # Prefer dead nodes (no remat), then Belady farthest-last-use, then
+        # cheapest recomputation cost.
+        cands.sort(
+            key=lambda t: (
+                1 if t[0] else 0,
+                -(self.last_use.get(t[1], -1) if t[0] else 0),
+                t[2],
+                t[1],
+            )
+        )
+        future, nid, _cost = cands[0]
         if future:
             self.remat_set.add(nid)
-        self._uncompute_node(nid)
+        self._free_node(nid)
 
-    def ensure(self, nid: int, stack: set[int] | None = None):
-        stack = set() if stack is None else stack
+    def ensure(
+        self, nid: int, stack: set[int] | None = None, protect: set[int] | None = None
+    ):
+        stack = set() if stack is None else set(stack)
         if nid in self.active:
             return self.active[nid]
         if nid in stack:
             raise RuntimeError("cycle while pebbling")
+        deps = set(self.deps[nid])
         stack.add(nid)
-        for d in self.deps[nid]:
-            self.ensure(d, set(stack))
-        # make sure deps survived recursive eviction/ensure
-        for d in self.deps[nid]:
+        prot = set(protect or ()) | stack | {nid} | deps
+        for d in sorted(deps):
             if d not in self.active:
-                self.ensure(d, set(stack))
-        protected = set(stack) | {nid} | set(self.deps[nid])
+                self.ensure(d, stack, prot)
+            if d not in self.active:
+                raise RuntimeError(f"dependency {d} of node {nid} not active")
         if not self.free:
-            self._evict_one(self.pos.get(nid, 0), protected)
+            self._evict_one(self.pos.get(nid, 0), prot)
         if not self.free:
             raise RuntimeError("no free workspace qubit after eviction")
         q = self.free.pop(0)
@@ -432,7 +592,6 @@ class _FreshCompiler:
             self._output_emitted.add(nid)
             self._emit_output_contribution(nid, q)
         self._peak_now()
-        stack.discard(nid)
         return q
 
     def compile(self) -> ScheduleResult:
@@ -453,35 +612,30 @@ class _FreshCompiler:
         for step_pos, nid in enumerate(self.order):
             if nid not in self.active:
                 self.ensure(nid)
-            # free nodes whose last use is this position, consumers before deps
             ready = [
                 x
                 for x in list(self.active)
                 if self.last_use.get(x, 10**18) <= step_pos
             ]
             ready.sort(key=lambda x: (-self.pos.get(x, 0), -x))
-            for x in ready:
-                if x in self.active:
-                    try:
-                        self._uncompute_node(x)
-                    except RuntimeError:
-                        pass
+            # Keep dead node values cached while there is headroom: freeing
+            # deps eagerly forces them to be recomputed later for the HMR
+            # phase fixup of their consumers.
+            if len(self.active) >= max(1, len(self.pool)):
+                for x in ready:
+                    if x in self.active:
+                        self._free_node(x)
             self._peak_now()
 
-        # final cleanup in reverse topological order
-        remaining = sorted(
-            self.active, key=lambda x: (-self.pos.get(x, 0), -x)
-        )
-        for x in remaining:
-            if x in self.active:
-                try:
-                    self._uncompute_node(x)
-                except RuntimeError:
-                    # try again after freeing consumers
-                    pass
-        # ensure everything uncomputed; any leftovers mean dependency issue
-        for x in list(self.active):
-            self._uncompute_node(x) if all(d in self.active for d in self.deps[x]) else None
+        # Final cleanup: repeatedly uncompute the highest-position active
+        # node.  Uncomputing may rematerialize deps, so loop until empty.
+        guard = 0
+        while self.active:
+            x = max(self.active, key=lambda nid: (self.pos.get(nid, 0), nid))
+            self._free_node(x)
+            guard += 1
+            if guard > 200000:
+                raise RuntimeError("pebble cleanup failed to converge")
 
         peak = max(self.pressure) if self.pressure else 0
         if peak > self.cfg.max_live:

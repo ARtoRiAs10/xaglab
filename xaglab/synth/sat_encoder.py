@@ -26,15 +26,16 @@ class Unavailable(RuntimeError):
 class Encoding:
     n_vars: int
     clauses: list[list[int]]  # CNF clauses (literals are non-zero ints)
-    and_vars: list[int]       # SAT var ids for each AND gate
+    and_vars: list[int]  # SAT var ids for each AND gate
     output_eq: list[list[int]]  # per output: list of AND-var literals (XOR)
     care_mask_entries: list[tuple[int, int]]  # (addr, out_bit) constrained
 
 
 def _import_solver():
     try:
-        from pysat.solvers import Solver  # noqa: F401
         from pysat.card import CardEnc, EncType  # noqa: F401
+        from pysat.solvers import Solver  # noqa: F401
+
         return True
     except Exception:
         return False
@@ -55,9 +56,11 @@ def encode_block(
     Raises Unavailable if pysat is not installed.
     """
     if not has_pysat():
-        raise Unavailable("pysat/CaDiCaL is required for SAT encoding; "
-                          "install with `pip install pysat --break-system-packages` "
-                          "or use the GF(2) exact search in xaglab.synth.exact")
+        raise Unavailable(
+            "pysat/CaDiCaL is required for SAT encoding; "
+            "install with `pip install pysat --break-system-packages` "
+            "or use the GF(2) exact search in xaglab.synth.exact"
+        )
     # Placeholder encoding structure; a full Tseitin encoding is deferred
     # until pysat is available and block size is bounded.
     and_vars = list(range(1, max_and + 1))
@@ -82,6 +85,7 @@ def solve(encoding: Encoding, timeout_s: float = 5.0):
         return None, "UNKNOWN"
     try:
         from pysat.solvers import Solver
+
         with Solver(name="cadical", bootstrap_with=encoding.clauses) as s:
             ok = s.solve()
             if ok:

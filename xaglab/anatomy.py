@@ -30,15 +30,13 @@ def analyze(ir, care_cols=None) -> dict:
     for n in nodes:
         c = bin(n.fanout_mask).count("1")
         hist[c] = hist.get(c, 0) + 1
-    fanout_mean = (sum(bin(n.fanout_mask).count("1") for n in nodes)
-                   / max(1, len(nodes)))
+    fanout_mean = sum(bin(n.fanout_mask).count("1") for n in nodes) / max(1, len(nodes))
 
     prof = ir.live_set_profile()
     live_profile = [len(s) for s in prof]
     max_live = max(live_profile) if live_profile else 0
 
-    ctrl_counts = [_count_addr_controls(n.A) + _count_addr_controls(n.B)
-                   for n in nodes]
+    ctrl_counts = [_count_addr_controls(n.A) + _count_addr_controls(n.B) for n in nodes]
     controls_per_node = {
         "min": min(ctrl_counts) if ctrl_counts else 0,
         "max": max(ctrl_counts) if ctrl_counts else 0,
@@ -54,9 +52,12 @@ def analyze(ir, care_cols=None) -> dict:
     ratio = (n_params / n_cared) if n_cared else float("inf")
 
     node_deficits = [
-        {"node": n.node_id, "fanout_count": bin(n.fanout_mask).count("1"),
-         "D_proxy": bin(n.fanout_mask).count("1"),
-         "target_qubit": n.target_qubit}
+        {
+            "node": n.node_id,
+            "fanout_count": bin(n.fanout_mask).count("1"),
+            "D_proxy": bin(n.fanout_mask).count("1"),
+            "target_qubit": n.target_qubit,
+        }
         for n in nodes
     ]
 

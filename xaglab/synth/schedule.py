@@ -11,9 +11,8 @@ All functions are deterministic given a seed / tie-breaking order.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
 
-from xaglab.xag import AffineForm, XAGIR, XAGNode
+from xaglab.xag import XAGIR
 
 
 @dataclass
@@ -77,11 +76,6 @@ def compute_liveness(ir: XAGIR) -> LivenessProfile:
     for i, node in enumerate(ir.nodes):
         if node.kind == "workspace":
             live.add(i)
-        free_of = (
-            node.hmr_delete_index
-            if node.hmr_delete_index is not None
-            else last_use[i]
-        )
         # release nodes whose free step is <= current step (after this step)
         dead = [j for j in list(live) if _free_step(j, ir, last_use) <= i]
         for j in dead:
@@ -121,9 +115,7 @@ def allocate_qubits(
     if profile is None:
         profile = compute_liveness(ir)
     if profile.max_live > wmax:
-        raise ValueError(
-            f"live window {profile.max_live} exceeds wmax={wmax}; cannot allocate"
-        )
+        raise ValueError(f"live window {profile.max_live} exceeds wmax={wmax}; cannot allocate")
 
     n = len(ir.nodes)
     public = selection_qubits + word_qubits  # 46 public qubits
@@ -133,15 +125,13 @@ def allocate_qubits(
     free_qubits: list[int] = list(range(public, public + wmax))  # workspace pool
     next_new = public + wmax  # if we need more (shouldn't if wmax respected)
 
-    last_use = profile.last_use
     free_step = profile.free_step
 
     for i, node in enumerate(ir.nodes):
         if node.kind != "workspace":
             continue
         # free qubits whose nodes are released at or before this step
-        release = [q for q, nid in list(qubit_to_node.items())
-                   if free_step.get(nid, n) <= i]
+        release = [q for q, nid in list(qubit_to_node.items()) if free_step.get(nid, n) <= i]
         for q in release:
             nid = qubit_to_node.pop(q)
             free_qubits.append(q)

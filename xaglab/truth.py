@@ -10,8 +10,8 @@ single-output tables, one per output bit.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Sequence
 
 import numpy as np
 
@@ -44,7 +44,7 @@ class PackedTable:
         else:
             self.words[w] = np.uint64(self.words[w] & ~(np.uint64(1) << b))
 
-    def copy(self) -> "PackedTable":
+    def copy(self) -> PackedTable:
         return PackedTable(self.m, self.words.copy())
 
     def to_dense(self) -> np.ndarray:
@@ -54,7 +54,7 @@ class PackedTable:
         return out
 
     @classmethod
-    def from_dense(cls, m: int, vals: Sequence[bool | int]) -> "PackedTable":
+    def from_dense(cls, m: int, vals: Sequence[bool | int]) -> PackedTable:
         nwords = ((1 << m) + 63) // 64
         words = np.zeros(nwords, dtype=np.uint64)
         for a, v in enumerate(vals):
@@ -64,7 +64,7 @@ class PackedTable:
                 words[w] = np.uint64(words[w] | (np.uint64(1) << b))
         return cls(m, words)
 
-    def xor(self, other: "PackedTable") -> "PackedTable":
+    def xor(self, other: PackedTable) -> PackedTable:
         if self.m != other.m or self.nwords != other.nwords:
             raise ValueError("table shape mismatch")
         return PackedTable(self.m, self.words ^ other.words)
@@ -105,7 +105,7 @@ class MultiTable:
         return out
 
     @classmethod
-    def from_dense(cls, m: int, dense: np.ndarray) -> "MultiTable":
+    def from_dense(cls, m: int, dense: np.ndarray) -> MultiTable:
         dense = np.asarray(dense)
         if dense.ndim == 1:
             dense = dense[:, None]
@@ -118,7 +118,7 @@ class MultiTable:
         tables = [PackedTable.from_dense(mcalc, dense[:, o]) for o in range(nout)]
         return cls(tables)
 
-    def copy(self) -> "MultiTable":
+    def copy(self) -> MultiTable:
         return MultiTable([t.copy() for t in self.tables])
 
 
@@ -157,14 +157,15 @@ class CareMask:
         return cared
 
     @classmethod
-    def all_cared(cls, m: int, nout: int) -> "CareMask":
+    def all_cared(cls, m: int, nout: int) -> CareMask:
         nwords = ((1 << m) + 63) // 64
-        words = [np.full(nwords, np.uint64(0xFFFFFFFFFFFFFFFF), dtype=np.uint64)
-                 for _ in range(nout)]
+        words = [
+            np.full(nwords, np.uint64(0xFFFFFFFFFFFFFFFF), dtype=np.uint64) for _ in range(nout)
+        ]
         return cls(m, nout, words)
 
     @classmethod
-    def from_dense(cls, m: int, nout: int, dense: np.ndarray) -> "CareMask":
+    def from_dense(cls, m: int, nout: int, dense: np.ndarray) -> CareMask:
         """dense bool array shape (2**m, nout): True = care."""
         dense = np.asarray(dense, dtype=bool)
         nwords = ((1 << m) + 63) // 64
@@ -261,5 +262,4 @@ def hamming_distance(t1: PackedTable, t2: PackedTable) -> int:
 def hamming_distance_multi(mt1: MultiTable, mt2: MultiTable) -> int:
     if mt1.m != mt2.m or mt1.nout != mt2.nout:
         raise ValueError("table shape mismatch")
-    return sum(hamming_weight_fast(a.words ^ b.words)
-               for a, b in zip(mt1.tables, mt2.tables))
+    return sum(hamming_weight_fast(a.words ^ b.words) for a, b in zip(mt1.tables, mt2.tables))

@@ -8,15 +8,13 @@ unmodified circuit (the trusted reference behaviour).
 import os
 import tempfile
 
-import numpy as np
 import pytest
 
-import kickmix as km
-
-from xaglab.extract import lift_kmb, ir_to_kmx_text
 from xaglab.emit import emit_kmb
+from xaglab.extract import lift_kmb
 from xaglab.verify.replay import (
-    replay_circuit, target_table_from_kickmix, ReplayResult,
+    replay_circuit,
+    target_table_from_kickmix,
 )
 
 SLOT0 = "/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_0.kmb"
@@ -121,8 +119,7 @@ def test_mutation_wrong_fanout():
         word0 = ir.register_layout["word_0"]
         word1 = ir.register_layout["word_1"]
         for op in ir.ops:
-            if (op["kind"] == "CX" and op["q"][0] not in public
-                    and op["q"][1] in word0):
+            if op["kind"] == "CX" and op["q"][0] not in public and op["q"][1] in word0:
                 # retarget this AND-fanout CX from word_0 to word_1
                 op["q"][1] = word1[0]
                 break

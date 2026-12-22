@@ -14,13 +14,16 @@ def emit_kmx(ir, path) -> str:
 
 
 def emit_kmb(ir, path) -> None:
+    import os
+    import tempfile
+
     import kickmix as km
-    import tempfile, os
+
     text = ir_to_kmx_text(ir)
     with tempfile.NamedTemporaryFile(suffix=".kmx", delete=False, mode="w") as tf:
         tmp = tf.name
     Path(tmp).write_text(text, encoding="utf-8")
-    c = km.Circuit(Path(tmp).read_text(encoding='utf-8'))
+    c = km.Circuit(Path(tmp).read_text(encoding="utf-8"))
     c.to_file(path, format="kmb")
     os.unlink(tmp)
 

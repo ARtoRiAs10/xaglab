@@ -6,16 +6,15 @@ reports measured timings and CCX counts.  Used by ``xaglab bench``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import time
-from typing import Sequence
+from dataclasses import dataclass, field
 
-import numpy as np
-
-from xaglab.extract import lift_kmb, ir_to_kmx_text
 from xaglab.emit import emit_kmb
+from xaglab.extract import lift_kmb
 from xaglab.verify import (
-    replay_circuit, target_table_from_kickmix, OfficialVerifier, gate,
+    gate,
+    replay_circuit,
+    target_table_from_kickmix,
 )
 
 
@@ -56,8 +55,6 @@ def run_benchmark(
     if factorization is None:
         factorization = f"{circuits_dir}/submission.npz"
 
-    import kickmix as km
-
     t_total = _now_ms()
     per_slot: list[SlotResult] = []
     total_ccx = 0
@@ -87,34 +84,40 @@ def run_benchmark(
 
         # --- replay ---
         t0 = _now_ms()
-        res = replay_circuit(out_kmb, target=targets[k], num_valid=num_valid,
-                             shots_per_address=1, seed=seed)
+        res = replay_circuit(
+            out_kmb, target=targets[k], num_valid=num_valid, shots_per_address=1, seed=seed
+        )
         replay_ms = _now_ms() - t0
 
-        per_slot.append(SlotResult(
-            slot=k,
-            ccx=ccx,
-            extract_ms=extract_ms,
-            emit_ms=emit_ms,
-            replay_ms=replay_ms,
-            replay_passed=res.passed,
-            official_passed=False,
-        ))
+        per_slot.append(
+            SlotResult(
+                slot=k,
+                ccx=ccx,
+                extract_ms=extract_ms,
+                emit_ms=emit_ms,
+                replay_ms=replay_ms,
+                replay_passed=res.passed,
+                official_passed=False,
+            )
+        )
 
     # --- official verify on the round-tripped directory ---
     t0 = _now_ms()
     # Re-emit all slots into a temp dir for official verify
-    import os, tempfile
+    import tempfile
+
     tmpdir = tempfile.mkdtemp(prefix="xaglab_bench_")
     for k in range(15):
         ir = lift_kmb(f"{circuits_dir}/angle_k_{k}.kmb")
         emit_kmb(ir, f"{tmpdir}/angle_k_{k}.kmb")
     # copy factorization
     import shutil
+
     shutil.copy(factorization, f"{tmpdir}/submission.npz")
 
-    passed, reasons, rec = gate(tmpdir, factorization=f"{tmpdir}/submission.npz",
-                                seed=seed, shots_per_address=shots)
+    passed, reasons, rec = gate(
+        tmpdir, factorization=f"{tmpdir}/submission.npz", seed=seed, shots_per_address=shots
+    )
     official_ms = _now_ms() - t0
 
     for s in per_slot:
@@ -135,14 +138,17 @@ def run_benchmark(
             "score": rec.score,
             "reasons": reasons,
             "official_ms": official_ms,
-        } if rec else None,
+        }
+        if rec
+        else None,
     )
 
 
 def format_report(report: BenchmarkReport) -> str:
     lines = [
         "=== xaglab benchmark (public round-trip) ===",
-        f"total CCX: {report.total_ccx} (expected {report.expected_ccx}) -> {'PASS' if report.pass_ccx else 'FAIL'}",
+        f"total CCX: {report.total_ccx} (expected {report.expected_ccx})"
+        f" -> {'PASS' if report.pass_ccx else 'FAIL'}",
         f"total wall: {report.total_wall_ms:.1f} ms",
         f"official verify: {'PASS' if (report.official_summary or {}).get('passed') else 'FAIL'}",
         f"official score: {(report.official_summary or {}).get('score')}",

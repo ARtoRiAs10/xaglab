@@ -2,7 +2,7 @@
 
 import pytest
 
-from xaglab.xag import AffineForm, XAGNode, XAGIR
+from xaglab.xag import XAGIR, AffineForm
 
 
 def test_affine_form():
@@ -28,15 +28,17 @@ def test_empty_ir():
 def test_add_node_and_output():
     ir = XAGIR(m_sel=3)
     # node0 = a0 & a1
-    n0 = ir.add_node(AffineForm(addr_mask=0b001), AffineForm(addr_mask=0b010),
-                     kind="workspace", target_qubit=20)
+    n0 = ir.add_node(
+        AffineForm(addr_mask=0b001), AffineForm(addr_mask=0b010), kind="workspace", target_qubit=20
+    )
     assert n0 == 0
     # node1 = node0 & a2
-    n1 = ir.add_node(AffineForm(node_mask=0b01), AffineForm(addr_mask=0b100),
-                     kind="workspace", target_qubit=21)
+    n1 = ir.add_node(
+        AffineForm(node_mask=0b01), AffineForm(addr_mask=0b100), kind="workspace", target_qubit=21
+    )
     assert n1 == 1
     ir.set_output(0, AffineForm(node_mask=0b10))  # output0 = node1
-    ir.set_output(1, AffineForm(const=1))          # output1 = 1
+    ir.set_output(1, AffineForm(const=1))  # output1 = 1
     assert ir.n_output_bits == 35
     errors = ir.validate(Wmax=82, width=128)
     assert errors == []
@@ -67,7 +69,7 @@ def test_live_set_profile():
     ir.set_output(0, AffineForm(node_mask=0b10))
     prof = ir.live_set_profile()
     assert len(prof) == 2
-    assert n0 in prof[0]   # node0 live after its creation
+    assert n0 in prof[0]  # node0 live after its creation
     # during step 1 node0 is still needed (used by node1) and node1 is live:
     assert prof[0] == {0}
     assert prof[1] == {0, 1}
@@ -126,7 +128,7 @@ def test_validation_errors_reasons():
     errs = ir.validate(Wmax=0, width=1)
     # live window max = 1 > Wmax=0 ; width (target_qubit=-1 -> no qubits) fine
     assert len(errs) == 1
-    assert any('live window' in e for e in errs)
+    assert any("live window" in e for e in errs)
 
 
 if __name__ == "__main__":

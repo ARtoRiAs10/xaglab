@@ -17,11 +17,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import numpy as np
 import kickmix as km
+import numpy as np
 
 from xaglab.truth import PackedTable
-from xaglab.verify.phase import check_phase
 
 
 @dataclass
@@ -36,12 +35,9 @@ class ReplayResult:
 def _read_words(sim, layout, batch_size, repeats, num_vectors):
     """Read the 5 word registers across repeated shots -> (num_vectors, 5) ints."""
     place_values = np.int64(1) << np.arange(7, dtype=np.int64)
-    word_qubs = [
-        km.array([km.q(i) for i in layout[f"word_{j}"]]) for j in range(5)
-    ]
+    word_qubs = [km.array([km.q(i) for i in layout[f"word_{j}"]]) for j in range(5)]
     table = np.stack(
-        [place_values @ sim.read_across_shots(wq).astype(np.int64)
-         for wq in word_qubs],
+        [place_values @ sim.read_across_shots(wq).astype(np.int64) for wq in word_qubs],
         axis=1,
     ).reshape(repeats, num_vectors, 5)
     if np.any(table != table[0]):
@@ -49,8 +45,9 @@ def _read_words(sim, layout, batch_size, repeats, num_vectors):
     return table[0]
 
 
-def replay_circuit(path, target=None, care=None, width_cap=128,
-                   shots_per_address=1, seed=1, num_valid=None):
+def replay_circuit(
+    path, target=None, care=None, width_cap=128, shots_per_address=1, seed=1, num_valid=None
+):
     """Replay a .kmb / .kmx circuit file over all valid addresses.
 
     target: list of PackedTable (one per output bit) expected values, or None
@@ -70,14 +67,13 @@ def replay_circuit(path, target=None, care=None, width_cap=128,
     repeats = int(shots_per_address)
     batch_size = num_valid * repeats
 
-    sim = km.Simulator(batch_size=batch_size, debug_print=False, seed=seed,
-                       counting_operations=True)
+    sim = km.Simulator(
+        batch_size=batch_size, debug_print=False, seed=seed, counting_operations=True
+    )
     sim.use_same_registers_as(circuit)
 
     addresses = np.tile(np.arange(num_valid, dtype=np.int64), repeats)
-    address_bits = (
-        (addresses[None, :] >> np.arange(m_sel)[:, None]) & 1
-    ).astype(bool)
+    address_bits = ((addresses[None, :] >> np.arange(m_sel)[:, None]) & 1).astype(bool)
     sel_qubits = km.array([km.q(i) for i in layout["selection"]])
     sim.write_across_shots(sel_qubits, address_bits)
 
@@ -131,8 +127,7 @@ def replay_circuit(path, target=None, care=None, width_cap=128,
                     e = int(target[bit].get(a))
                     g = int(words[a, bit // 7] >> (bit % 7)) & 1
                     if g != e:
-                        errors.append(
-                            f"output bit {bit} address {a}: got {g} expected {e}")
+                        errors.append(f"output bit {bit} address {a}: got {g} expected {e}")
                         if first_bad is None:
                             first_bad = (a, bit)
                         break
@@ -141,8 +136,13 @@ def replay_circuit(path, target=None, care=None, width_cap=128,
     return ReplayResult(
         passed=passed,
         reason=errors[0] if errors else None,
-        details={"width": width, "counts": counts, "naddrs": num_valid,
-                 "m_sel": m_sel, "errors": errors[:10]},
+        details={
+            "width": width,
+            "counts": counts,
+            "naddrs": num_valid,
+            "m_sel": m_sel,
+            "errors": errors[:10],
+        },
         first_bad_address=(first_bad[0] if first_bad else None),
         first_bad_bit=(first_bad[1] if first_bad else None),
     )
@@ -155,16 +155,19 @@ def target_table_from_kickmix(path, seed=1, num_valid=None):
     This is the reference behaviour of a trusted (e.g. public) circuit.
     """
     import kickmix as km
+
     from xaglab.extract import lift_circuit
     from xaglab.extract.lift import ir_to_kmx_text
+
     ir = lift_circuit(path)
     layout = ir.register_layout
     if num_valid is None:
         num_valid = 1 << ir.m_sel
     m_sel = ir.m_sel
     circuit = km.Circuit(ir_to_kmx_text(ir))
-    sim = km.Simulator(batch_size=num_valid, debug_print=False, seed=seed,
-                       counting_operations=False)
+    sim = km.Simulator(
+        batch_size=num_valid, debug_print=False, seed=seed, counting_operations=False
+    )
     sim.use_same_registers_as(circuit)
     addr = np.arange(num_valid)
     ab = ((addr[None, :] >> np.arange(m_sel)[:, None]) & 1).astype(bool)
@@ -184,6 +187,7 @@ def target_table_from_kickmix(path, seed=1, num_valid=None):
             tables.append(PackedTable(m_sel, words))
     return tables
 
+
 def target_table_for_slot(k, angle_words, m_sel=11):
     """Expected delta[k] truth table for slot k, as 35 PackedTables."""
     naddrs = 1 << m_sel
@@ -198,8 +202,7 @@ def target_table_for_slot(k, angle_words, m_sel=11):
             if k == 0:
                 v = int(angle_words[a, j]) >> i & 1
             else:
-                v = (int(angle_words[a, 5 * k + j]) ^
-                     int(angle_words[a, 5 * (k - 1) + j])) >> i & 1
+                v = (int(angle_words[a, 5 * k + j]) ^ int(angle_words[a, 5 * (k - 1) + j])) >> i & 1
             if v:
                 words[a >> 6] = np.uint64(words[a >> 6] | (np.uint64(1) << (a & 63)))
         tables.append(PackedTable(m_sel, words))

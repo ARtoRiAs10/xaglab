@@ -14,12 +14,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
-
-import numpy as np
 
 _VERIFIER_DIR = "/tmp/qcc_comp/verifiers"
 if _VERIFIER_DIR not in sys.path:
@@ -71,29 +67,43 @@ class OfficialVerifier:
         self.shots_per_address = int(shots_per_address)
         try:
             from dfthcsos.verify import verify as _verify  # noqa: F401
+
             self._have_inprocess = True
         except Exception:
             self._have_inprocess = False
 
-    def verify(self, circuits, factorization=None, tree_edges=None, *,
-               seed: int | None = None, salt: str = "",
-               format: str = "auto") -> VerifyRecord:
-        t0 = time.time()
+    def verify(
+        self,
+        circuits,
+        factorization=None,
+        tree_edges=None,
+        *,
+        seed: int | None = None,
+        salt: str = "",
+        format: str = "auto",
+    ) -> VerifyRecord:
         record = VerifyRecord(
-            seed=seed, shots_per_address=self.shots_per_address,
+            seed=seed,
+            shots_per_address=self.shots_per_address,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
         try:
             if self._have_inprocess:
                 from dfthcsos.verify import verify as _verify
+
                 summary = _verify(
-                    circuits, factorization, tree_edges,
-                    format=format, shots_per_address=self.shots_per_address,
-                    seed=seed, salt=salt,
+                    circuits,
+                    factorization,
+                    tree_edges,
+                    format=format,
+                    shots_per_address=self.shots_per_address,
+                    seed=seed,
+                    salt=salt,
                 )
             else:
-                summary = self._via_cli(circuits, factorization, tree_edges,
-                                        seed=seed, salt=salt, format=format)
+                summary = self._via_cli(
+                    circuits, factorization, tree_edges, seed=seed, salt=salt, format=format
+                )
             self._fill(record, summary, circuits=circuits, format=format)
             record.circuit_sha256 = summary.get("submission_sha256")
         except Exception as exc:  # never crash hard; report as fail
@@ -109,8 +119,7 @@ class OfficialVerifier:
             cmd += [str(factorization), str(circuits)]
         if tree_edges is not None:
             cmd += ["--tree-edges", str(tree_edges)]
-        cmd += ["--format", format,
-                "--shots-per-address", str(self.shots_per_address)]
+        cmd += ["--format", format, "--shots-per-address", str(self.shots_per_address)]
         if seed is not None:
             cmd += ["--seed", str(seed)]
         if salt:
@@ -120,7 +129,9 @@ class OfficialVerifier:
             raise RuntimeError(out.stderr.strip() or out.stdout.strip())
         return json.loads(out.stdout)
 
-    def _fill(self, record: VerifyRecord, summary: dict, *, circuits=None, format: str = "auto") -> None:
+    def _fill(
+        self, record: VerifyRecord, summary: dict, *, circuits=None, format: str = "auto"
+    ) -> None:
         record.status = summary.get("status", "FAIL")
         record.score = summary.get("score")
         record.lambda_eff = summary.get("lambda_eff")
@@ -140,23 +151,32 @@ class OfficialVerifier:
         record.E_gap = m.get("E_gap")
         record.E_SOS = m.get("E_SOS")
         record.gap_in_domain = m.get("gap_in_domain")
-        res = summary.get("resources", {})
         record.raw = summary
         # per-slot L: charged CCX per circuit
         try:
             from dfthcsos.scoreinfra.circuits import load_circuits
+
             fam = load_circuits(circuits, format=format)
             record.per_slot_L = {
-                k: int(c.operation_statistics().num_toffoli_like)
-                for k, c in enumerate(fam)}
-        except Exception as e:
+                k: int(c.operation_statistics().num_toffoli_like) for k, c in enumerate(fam)
+            }
+        except Exception:
             pass
 
-    def gate(self, circuits, factorization=None, tree_edges=None, *,
-             seed: int | None = None, salt: str = "", format: str = "auto") -> tuple[bool, list[str], VerifyRecord]:
+    def gate(
+        self,
+        circuits,
+        factorization=None,
+        tree_edges=None,
+        *,
+        seed: int | None = None,
+        salt: str = "",
+        format: str = "auto",
+    ) -> tuple[bool, list[str], VerifyRecord]:
         """Return (passed, reasons, record).  Never submits."""
-        record = self.verify(circuits, factorization, tree_edges,
-                             seed=seed, salt=salt, format=format)
+        record = self.verify(
+            circuits, factorization, tree_edges, seed=seed, salt=salt, format=format
+        )
         reasons: list[str] = []
         if record.error:
             reasons.append(record.error)
@@ -176,9 +196,15 @@ class OfficialVerifier:
         return (len(reasons) == 0), reasons, record
 
 
-def gate(circuits, factorization=None, tree_edges=None, *,
-         seed: int | None = None, shots_per_address: int = 64,
-         salt: str = "", format: str = "auto") -> tuple[bool, list[str], VerifyRecord]:
+def gate(
+    circuits,
+    factorization=None,
+    tree_edges=None,
+    *,
+    seed: int | None = None,
+    shots_per_address: int = 64,
+    salt: str = "",
+    format: str = "auto",
+) -> tuple[bool, list[str], VerifyRecord]:
     v = OfficialVerifier(shots_per_address=shots_per_address)
-    return v.gate(circuits, factorization, tree_edges, seed=seed, salt=salt,
-                  format=format)
+    return v.gate(circuits, factorization, tree_edges, seed=seed, salt=salt, format=format)

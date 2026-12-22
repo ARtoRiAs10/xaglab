@@ -18,7 +18,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 
-from xaglab.synth.phase import PhaseEvent, PhaseTracker, validate_fixups
+from xaglab.synth.phase import PhaseEvent, PhaseTracker
 
 
 @dataclass
@@ -133,9 +133,7 @@ def check_phase(
         n_branches_checked=n_checked,
         failing_branches=failing,
         reason=(
-            "zero residual phase"
-            if passed
-            else f"residual phase on {len(failing)} branch(es)"
+            "zero residual phase" if passed else f"residual phase on {len(failing)} branch(es)"
         ),
     )
 

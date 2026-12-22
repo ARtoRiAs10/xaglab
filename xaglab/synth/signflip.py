@@ -19,13 +19,12 @@ does not submit anything.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
 
 import numpy as np
 
-from xaglab.gf2 import compute_deficit, GF2Elim, solve_outputs
-from xaglab.truth import CareMask, MultiTable, PackedTable, mobius_transform_multi
-from xaglab.xag import AffineForm, XAGIR, XAGNode
+from xaglab.gf2 import compute_deficit, solve_outputs
+from xaglab.truth import CareMask, MultiTable, PackedTable, mobius_transform
+from xaglab.xag import XAGIR, AffineForm
 
 
 @dataclass
@@ -36,7 +35,9 @@ class SignFlipResult:
     rank_BP: int
     rank_BPT: int
     chain: list[dict] = field(default_factory=list)  # ordered product descriptions
-    cached_degree2: dict[int, tuple[int, int]] = field(default_factory=dict)  # product_id -> (lit_a, lit_b)
+    cached_degree2: dict[int, tuple[int, int]] = field(
+        default_factory=dict
+    )  # product_id -> (lit_a, lit_b)
     reproduced_slot0: bool = False
     notes: list[str] = field(default_factory=list)
 
@@ -142,7 +143,6 @@ def generate(
         care = CareMask.all_cared(m_sel, nout)
 
     cared = sorted(care.cared_addresses())
-    ncols = m_sel  # address-bit columns for the deficit basis
 
     # --- (a) ANF product terms per output bit ---------------------------
     output_terms: list[list[int]] = []
@@ -201,7 +201,11 @@ def generate(
         acc_mask = (1 << bits[0]) | (1 << bits[1])
         acc_id = make_product(acc_mask)
         for b in bits[2:]:
-            A = AffineForm(node_mask=(1 << acc_id)) if acc_id >= 0 else AffineForm(addr_mask=(1 << acc_id))
+            A = (
+                AffineForm(node_mask=(1 << acc_id))
+                if acc_id >= 0
+                else AffineForm(addr_mask=(1 << acc_id))
+            )
             # acc_id is a node id (>=0); literal sentinel -1 handled above only for degree1
             A = AffineForm(node_mask=(1 << acc_id))
             B = AffineForm(addr_mask=(1 << b))
@@ -228,7 +232,6 @@ def generate(
 
     P_rows: list[list[int]] = []
     node_tables = tables[:n_nodes] if len(tables) >= n_nodes else []
-    cared_set = set(cared)
     a2c = {a: i for i, a in enumerate(cared)}
 
     def cols_of_packed(words: np.ndarray) -> list[int]:
@@ -278,19 +281,23 @@ def generate(
         fanout = 0
         for c in coeffs:
             if c < m_sel:
-                form.addr_mask ^= (1 << c)
+                form.addr_mask ^= 1 << c
             else:
                 node_idx = c - m_sel
                 if node_idx < n_nodes:
                     # find node id by position
-                    node_id = list(node_of_mask.values())[node_idx] if node_idx < len(node_of_mask) else node_idx
-                    fanout ^= (1 << node_id)
-                    form.node_mask ^= (1 << node_id)
+                    node_id = (
+                        list(node_of_mask.values())[node_idx]
+                        if node_idx < len(node_of_mask)
+                        else node_idx
+                    )
+                    fanout ^= 1 << node_id
+                    form.node_mask ^= 1 << node_id
         ir.set_output(b, form)
         # set fanout on nodes
         for node_id in range(n_nodes):
             if (fanout >> node_id) & 1:
-                ir.nodes[node_id].fanout_mask ^= (1 << b)
+                ir.nodes[node_id].fanout_mask ^= 1 << b
 
     ir._invalidate_cache()
 

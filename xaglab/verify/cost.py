@@ -11,7 +11,6 @@ Go/no-go inequality:
 """
 
 from __future__ import annotations
-import math
 
 import math
 from dataclasses import dataclass
@@ -49,8 +48,7 @@ class CostModel:
         return 2.0 * self.lambda_eff * self.Q_total
 
     def score_change_for_delta_L(self, dL: float) -> float:
-        m = CostModel(self.Q_total, self.T_rest, self.lambda_eff,
-                      self.Lambda, self.L + dL)
+        m = CostModel(self.Q_total, self.T_rest, self.lambda_eff, self.Lambda, self.L + dL)
         return m.score - self.score
 
 
@@ -68,6 +66,7 @@ def lambda_eff_from(E_gap, Lambda):
 
 if __name__ == "__main__":
     import argparse
+
     ap = argparse.ArgumentParser(prog="xaglab cost")
     ap.add_argument("--Q", type=int, required=True)
     ap.add_argument("--Trest", type=float, required=True)

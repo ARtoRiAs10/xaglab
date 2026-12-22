@@ -3,14 +3,13 @@
 import random
 
 import pytest
-import numpy as np
 
 from xaglab.gf2 import GF2Elim, compute_deficit, solve_outputs
-
 
 # ---------------------------------------------------------------------------
 # Slow pure-Python reference (dense bitmasks as Python ints)
 # ---------------------------------------------------------------------------
+
 
 def ref_rank(rows, ncols):
     """Gaussian elimination rank over GF(2). rows: list of sets of columns."""
@@ -18,7 +17,7 @@ def ref_rank(rows, ncols):
     for r in rows:
         mask = 0
         for c in r:
-            mask |= (1 << c)
+            mask |= 1 << c
         while mask:
             c = mask.bit_length() - 1  # highest set bit
             if c in basis:
@@ -38,9 +37,12 @@ def ref_deficit(ncols, B_rows, P_rows, T_rows, care_cols=None):
         return [c for c in r if c in care]
 
     rank_BP = ref_rank([restrict(r) for r in B_rows] + [restrict(r) for r in P_rows], ncols)
-    rank_BPT = ref_rank([restrict(r) for r in B_rows]
-                        + [restrict(r) for r in P_rows]
-                        + [restrict(r) for r in T_rows], ncols)
+    rank_BPT = ref_rank(
+        [restrict(r) for r in B_rows]
+        + [restrict(r) for r in P_rows]
+        + [restrict(r) for r in T_rows],
+        ncols,
+    )
     return rank_BPT - rank_BP, rank_BP, rank_BPT
 
 
@@ -61,7 +63,7 @@ def ref_solve(ncols, A_cols, P_cols, targets, care_cols=None):
         r = restrict(cols)
         mask = 0
         for c in r:
-            mask |= (1 << c)
+            mask |= 1 << c
         # reduce
         while mask:
             c = mask.bit_length() - 1
@@ -79,7 +81,7 @@ def ref_solve(ncols, A_cols, P_cols, targets, care_cols=None):
         t = restrict(t)
         mask = 0
         for c in t:
-            mask |= (1 << c)
+            mask |= 1 << c
         used = 0
         ok = True
         # reduce from high pivots
@@ -98,6 +100,7 @@ def ref_solve(ncols, A_cols, P_cols, targets, care_cols=None):
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 def test_rank_small():
     e = GF2Elim(8)
@@ -202,11 +205,12 @@ def test_large_deficit_speed():
     P = [sorted(rng.sample(range(ncols), rng.randint(2, 4))) for _ in range(nP)]
     T = [sorted(rng.sample(range(ncols), rng.randint(2, 4))) for _ in range(35)]
     import time
+
     t0 = time.perf_counter()
     for _ in range(20):
         compute_deficit(ncols, B, P, T, [])
     dt = (time.perf_counter() - t0) / 20
-    print(f"\ndeficit(1219x500) ms/call: {dt*1000:.3f}")
+    print(f"\ndeficit(1219x500) ms/call: {dt * 1000:.3f}")
     assert dt < 1.0  # should be well under a second
 
 

@@ -1,3 +1,5 @@
-from xaglab.cli import main
 import sys
+
+from xaglab.cli import main
+
 sys.exit(main())

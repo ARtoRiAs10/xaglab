@@ -31,11 +31,9 @@ serialization with a stable hash.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
-from typing import Sequence
 import hashlib
 import json
-import struct
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -50,9 +48,9 @@ N_OUTPUT_BITS = 35
 
 @dataclass(eq=True)
 class AffineForm:
-    const: int = 0          # 0 or 1
-    addr_mask: int = 0      # bit i => address bit i
-    node_mask: int = 0      # bit k => output of AND node k
+    const: int = 0  # 0 or 1
+    addr_mask: int = 0  # bit i => address bit i
+    node_mask: int = 0  # bit k => output of AND node k
 
     def __post_init__(self):
         self.const = int(self.const) & 1
@@ -60,24 +58,24 @@ class AffineForm:
     def is_constant(self) -> bool:
         return self.addr_mask == 0 and self.node_mask == 0
 
-    def clone(self) -> "AffineForm":
+    def clone(self) -> AffineForm:
         return AffineForm(self.const, self.addr_mask, self.node_mask)
 
     def to_dict(self) -> dict:
-        return {"const": self.const,
-                "addr_mask": self.addr_mask,
-                "node_mask": self.node_mask}
+        return {"const": self.const, "addr_mask": self.addr_mask, "node_mask": self.node_mask}
 
     @staticmethod
-    def from_dict(d: dict) -> "AffineForm":
-        return AffineForm(int(d.get("const", 0)),
-                          int(d.get("addr_mask", 0)),
-                          int(d.get("node_mask", 0)))
+    def from_dict(d: dict) -> AffineForm:
+        return AffineForm(
+            int(d.get("const", 0)), int(d.get("addr_mask", 0)), int(d.get("node_mask", 0))
+        )
 
-    def xor(self, other: "AffineForm") -> "AffineForm":
-        return AffineForm(self.const ^ other.const,
-                          self.addr_mask ^ other.addr_mask,
-                          self.node_mask ^ other.node_mask)
+    def xor(self, other: AffineForm) -> AffineForm:
+        return AffineForm(
+            self.const ^ other.const,
+            self.addr_mask ^ other.addr_mask,
+            self.node_mask ^ other.node_mask,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -90,16 +88,23 @@ class XAGNode:
     node_id: int
     A: AffineForm
     B: AffineForm
-    kind: str = "workspace"          # "workspace" or "streamed"
+    kind: str = "workspace"  # "workspace" or "streamed"
     target_qubit: int = -1
     creation_index: int = 0
     hmr_delete_index: int | None = None
-    fanout_mask: int = 0             # bit over output bits
+    fanout_mask: int = 0  # bit over output bits
 
-    def clone(self) -> "XAGNode":
-        return XAGNode(self.node_id, self.A.clone(), self.B.clone(),
-                       self.kind, self.target_qubit, self.creation_index,
-                       self.hmr_delete_index, self.fanout_mask)
+    def clone(self) -> XAGNode:
+        return XAGNode(
+            self.node_id,
+            self.A.clone(),
+            self.B.clone(),
+            self.kind,
+            self.target_qubit,
+            self.creation_index,
+            self.hmr_delete_index,
+            self.fanout_mask,
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -114,16 +119,17 @@ class XAGNode:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "XAGNode":
-        return XAGNode(int(d["node_id"]),
-                       AffineForm.from_dict(d["A"]),
-                       AffineForm.from_dict(d["B"]),
-                       str(d.get("kind", "workspace")),
-                       int(d.get("target_qubit", -1)),
-                       int(d.get("creation_index", 0)),
-                       (None if d.get("hmr_delete_index") is None
-                        else int(d["hmr_delete_index"])),
-                       int(d.get("fanout_mask", 0)))
+    def from_dict(d: dict) -> XAGNode:
+        return XAGNode(
+            int(d["node_id"]),
+            AffineForm.from_dict(d["A"]),
+            AffineForm.from_dict(d["B"]),
+            str(d.get("kind", "workspace")),
+            int(d.get("target_qubit", -1)),
+            int(d.get("creation_index", 0)),
+            (None if d.get("hmr_delete_index") is None else int(d["hmr_delete_index"])),
+            int(d.get("fanout_mask", 0)),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +141,7 @@ class XAGNode:
 class XAGIR:
     """Multi-output XAG intermediate representation."""
 
-    m_sel: int                       # number of address (selection) bits
+    m_sel: int  # number of address (selection) bits
     n_output_bits: int = N_OUTPUT_BITS
     nodes: list[XAGNode] = field(default_factory=list)
     outputs: list[AffineForm] = field(default_factory=list)  # one per output bit
@@ -151,14 +157,25 @@ class XAGIR:
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
-    def add_node(self, A: AffineForm, B: AffineForm, kind: str = "workspace",
-                 target_qubit: int = -1, fanout_mask: int = 0) -> int:
+    def add_node(
+        self,
+        A: AffineForm,
+        B: AffineForm,
+        kind: str = "workspace",
+        target_qubit: int = -1,
+        fanout_mask: int = 0,
+    ) -> int:
         nid = len(self.nodes)
-        node = XAGNode(node_id=nid, A=A, B=B, kind=kind,
-                       target_qubit=target_qubit,
-                       creation_index=nid,
-                       hmr_delete_index=None,
-                       fanout_mask=fanout_mask)
+        node = XAGNode(
+            node_id=nid,
+            A=A,
+            B=B,
+            kind=kind,
+            target_qubit=target_qubit,
+            creation_index=nid,
+            hmr_delete_index=None,
+            fanout_mask=fanout_mask,
+        )
         self.nodes.append(node)
         self._invalidate_cache()
         return nid
@@ -197,11 +214,13 @@ class XAGIR:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "XAGIR":
-        ir = cls(m_sel=int(d["m_sel"]),
-                 n_output_bits=int(d.get("n_output_bits", N_OUTPUT_BITS)),
-                 name=str(d.get("name", "")),
-                 version=str(d.get("version", "1.0")))
+    def from_dict(cls, d: dict) -> XAGIR:
+        ir = cls(
+            m_sel=int(d["m_sel"]),
+            n_output_bits=int(d.get("n_output_bits", N_OUTPUT_BITS)),
+            name=str(d.get("name", "")),
+            version=str(d.get("version", "1.0")),
+        )
         ir.nodes = [XAGNode.from_dict(nd) for nd in d.get("nodes", [])]
         ir.outputs = [AffineForm.from_dict(o) for o in d.get("outputs", [])]
         ir.ops = d.get("ops", [])
@@ -216,7 +235,7 @@ class XAGIR:
         return s
 
     @classmethod
-    def from_json(cls, s: str | None = None, path: str | None = None) -> "XAGIR":
+    def from_json(cls, s: str | None = None, path: str | None = None) -> XAGIR:
         if path is not None:
             with open(path) as f:
                 s = f.read()
@@ -236,7 +255,6 @@ class XAGIR:
         tables = []
         for i in range(self.m_sel):
             words = np.zeros(nwords, dtype=np.uint64)
-            bit = np.uint64(1) << i  # not used directly; compute by address
             for a in range(naddrs):
                 if (a >> i) & 1:
                     w = a >> 6
@@ -325,8 +343,10 @@ class XAGIR:
 
         for node in self.nodes:
             node_val[node.node_id] = eval_affine(node.A) & eval_affine(node.B)
-        out_val = {("out", o): eval_affine(self.outputs[o])
-                   for o in range(min(self.n_output_bits, len(self.outputs)))}
+        out_val = {
+            ("out", o): eval_affine(self.outputs[o])
+            for o in range(min(self.n_output_bits, len(self.outputs)))
+        }
         return {"node": node_val, "out": out_val}
 
     # ------------------------------------------------------------------
@@ -409,8 +429,7 @@ class XAGIR:
     # ------------------------------------------------------------------
     # Validation
     # ------------------------------------------------------------------
-    def validate(self, Wmax: int | None = None,
-                 width: int | None = None) -> list[str]:
+    def validate(self, Wmax: int | None = None, width: int | None = None) -> list[str]:
         """Validate the IR. Returns list of human-readable error messages
         (empty if valid)."""
         errors: list[str] = []
@@ -425,15 +444,16 @@ class XAGIR:
                         if k >= node.node_id:
                             errors.append(
                                 f"node {node.node_id}: {label} references node {k} "
-                                f"which is not earlier")
+                                f"which is not earlier"
+                            )
                     nm >>= 1
                     k += 1
                 # address bits beyond m
                 am = form.addr_mask
                 if am >> m:
                     errors.append(
-                        f"node {node.node_id}: {label} references address bit "
-                        f">= m_sel={m}")
+                        f"node {node.node_id}: {label} references address bit >= m_sel={m}"
+                    )
         # outputs reference only existing nodes
         for o, form in enumerate(self.outputs):
             nm = form.node_mask
@@ -441,8 +461,7 @@ class XAGIR:
             while nm:
                 if nm & 1:
                     if k >= len(self.nodes):
-                        errors.append(
-                            f"output {o}: references node {k} which does not exist")
+                        errors.append(f"output {o}: references node {k} which does not exist")
                 nm >>= 1
                 k += 1
             if form.addr_mask >> m:
@@ -460,7 +479,7 @@ class XAGIR:
                 if node.target_qubit >= 0:
                     maxq = max(maxq, node.target_qubit)
             if maxq + 1 > width:
-                errors.append(f"width {maxq+1} exceeds cap {width}")
+                errors.append(f"width {maxq + 1} exceeds cap {width}")
         return errors
 
     def is_valid(self, **kw) -> bool:

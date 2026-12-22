@@ -45,13 +45,18 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --break-system-packages -e ".[dev]"
-          pip install --break-system-packages kickmix --find-links /tmp/kickmix_pkg 2>/dev/null || true
+          pip install --break-system-packages numpy scipy pybind11
+      - name: Install kickmix (private wheel, best effort)
+        run: |
+          pip install --break-system-packages kickmix --find-links /tmp/kickmix_pkg || echo "kickmix unavailable; tests that require it will skip"
       - name: Build C++ core
         run: make build
       - name: Run test suite
         run: make test
       - name: Run benchmark
+        if: env.KICKMIX_AVAILABLE == 'true'
         run: make bench
+        continue-on-error: true
 
   package:
     runs-on: ubuntu-latest

@@ -40,8 +40,9 @@ def refit_weights(weights_path: str, *args, **kwargs) -> RefitResult:
                     fn = getattr(mod, attr_name)
                     if callable(fn):
                         result = fn(weights_path, *args, **kwargs)
-                        return RefitResult(applied=True, result=result,
-                                           reason=f"called {mod_name}.{attr_name}")
+                        return RefitResult(
+                            applied=True, result=result, reason=f"called {mod_name}.{attr_name}"
+                        )
         except Exception:
             continue
     return RefitResult(applied=False, reason="no official refit_weights found in environment")

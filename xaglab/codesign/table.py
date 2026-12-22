@@ -10,8 +10,10 @@ analysis used by co-design.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
+
+import numpy as np
 
 J = 5
 BROT = 7
@@ -43,8 +45,9 @@ def layout_for(R: int, B: int, C: int, n_angles: int | None = None) -> LoaderLay
     if n_angles is None:
         n_angles = A
     batches = math.ceil(n_angles / J) if n_angles else 0
-    return LoaderLayout(R=R, B=B, C=C, A=A, m_sel=m_sel, Wmax=Wmax,
-                        n_angles=n_angles, batches=batches)
+    return LoaderLayout(
+        R=R, B=B, C=C, A=A, m_sel=m_sel, Wmax=Wmax, n_angles=n_angles, batches=batches
+    )
 
 
 def public_layout() -> LoaderLayout:

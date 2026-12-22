@@ -17,9 +17,8 @@ list of qubit ids.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import re
-from typing import Sequence
+from dataclasses import dataclass, field
 
 _Q = re.compile(r"q(\d+)")
 _R = re.compile(r"r(\d+)")

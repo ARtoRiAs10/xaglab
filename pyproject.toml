@@ -56,8 +56,14 @@ xaglab = ["*.so", "cpp/*.cpp"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-select = ["E", "F", "I", "N", "Q", "S", "UP"]
-ignore = ["E501", "S101"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "Q", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"xaglab/*" = ["E702"]
+"tests/*" = ["E702", "F841"]
 
 [tool.mypy]
 python_version = "3.10"

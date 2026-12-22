@@ -8,10 +8,8 @@ bit-exactly (same CCX count).
 
 from __future__ import annotations
 
-from typing import Sequence
-
-from xaglab.xag import AffineForm, XAGIR
-from xaglab.extract.kmx import parse_kmx_text, full_kmx_text
+from xaglab.extract.kmx import full_kmx_text, parse_kmx_text
+from xaglab.xag import XAGIR, AffineForm
 
 
 def lift_ops(ops, layout, m_sel=None, n_output_bits=35):
@@ -60,14 +58,11 @@ def lift_ops(ops, layout, m_sel=None, n_output_bits=35):
             nid = ir.add_node(A, B, kind="workspace", target_qubit=t)
             ir.nodes[nid].creation_index = step
             ft = forms[t]
-            forms[t] = AffineForm(ft.const, ft.addr_mask,
-                                  ft.node_mask ^ (1 << nid))
+            forms[t] = AffineForm(ft.const, ft.addr_mask, ft.node_mask ^ (1 << nid))
             qubit_node[t] = nid
-            ir._record_op({"kind": "CCX", "q": [c1, c2, t], "b": op.b,
-                           "node": nid, "step": step})
+            ir._record_op({"kind": "CCX", "q": [c1, c2, t], "b": op.b, "node": nid, "step": step})
         elif k == "CZ":
-            ir._record_op({"kind": "CZ", "q": [op.q[0], op.q[1]],
-                           "b": op.b, "step": step})
+            ir._record_op({"kind": "CZ", "q": [op.q[0], op.q[1]], "b": op.b, "step": step})
         elif k == "Z":
             ir._record_op({"kind": "Z", "q": [op.q[0]], "b": op.b, "step": step})
         elif k == "HMR":
@@ -77,8 +72,7 @@ def lift_ops(ops, layout, m_sel=None, n_output_bits=35):
             if nid is not None:
                 ir.nodes[nid].hmr_delete_index = step
                 del qubit_node[q]
-            ir._record_op({"kind": "HMR", "q": [q], "b": b, "node": nid,
-                           "step": step})
+            ir._record_op({"kind": "HMR", "q": [q], "b": b, "node": nid, "step": step})
         else:
             raise ValueError(f"unknown op kind {k!r}")
         step += 1
@@ -96,7 +90,7 @@ def lift_ops(ops, layout, m_sel=None, n_output_bits=35):
         mask = 0
         for bit in range(n_output_bits):
             if ir.outputs[bit].node_mask & (1 << node.node_id):
-                mask |= (1 << bit)
+                mask |= 1 << bit
         node.fanout_mask = mask
 
     ir._invalidate_cache()
@@ -114,8 +108,11 @@ def lift_kmx(path, **kwargs):
 
 
 def lift_kmb(path, **kwargs):
+    import os
+    import tempfile
+
     import kickmix as km
-    import tempfile, os
+
     c = km.Circuit.from_file(path, format="kmb")
     with tempfile.NamedTemporaryFile(suffix=".kmx", delete=False, mode="w") as tf:
         tmp = tf.name

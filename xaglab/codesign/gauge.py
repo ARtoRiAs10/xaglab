@@ -7,12 +7,9 @@ during synthesis.  Provides helpers to set them freely.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Sequence
+from dataclasses import dataclass
 
-import numpy as np
-
-from xaglab.codesign.table import LoaderLayout, public_layout
+from xaglab.codesign.table import J, LoaderLayout, public_layout
 from xaglab.truth import CareMask
 
 

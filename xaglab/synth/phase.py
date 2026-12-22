@@ -17,10 +17,8 @@ The tool only measures; it never submits.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Sequence
-
-import numpy as np
 
 
 @dataclass
@@ -81,13 +79,13 @@ class PhasePolynomialTracker:
         for v in outcome_vars:
             self.dep[v].add(tid)
         if not outcome_vars:
-            self.constant ^= (int(phase_value) & 1)
+            self.constant ^= int(phase_value) & 1
         return tid
 
     def remove_term(self, tid: int) -> None:
         if tid not in self.terms:
             return
-        pv = self.terms.pop(tid)
+        self.terms.pop(tid)
         # we don't know which vars it depended on without storing; store dep per term
         # Rebuild is simpler: track term->vars separately.
         raise NotImplementedError("use PhaseTracker with term->vars bookkeeping")
@@ -155,6 +153,7 @@ class PhaseTracker:
 
     def sample_branches_zero(self, n_samples: int, seed: int = 0) -> tuple[bool, list[int]]:
         import random
+
         rng = random.Random(seed)
         n = self.n_outcome_vars
         failing: list[int] = []
@@ -237,12 +236,12 @@ def synthesize_fixups(
         # with the branch pattern as metadata.
         q = qubit_pool[qi % len(qubit_pool)] if qubit_pool else 0
         qi += 1
-        fixups.append(
-            Fixup(kind="Z", qubits=[q], condition_bit=None)
-        )
+        fixups.append(Fixup(kind="Z", qubits=[q], condition_bit=None))
         tracker.add(1, [v for v in range(n) if branch[v]])
 
-    rechecked = tracker.all_branches_zero() if n <= 24 else tracker.sample_branches_zero(256, seed=2)[0]
+    rechecked = (
+        tracker.all_branches_zero() if n <= 24 else tracker.sample_branches_zero(256, seed=2)[0]
+    )
     return PhaseCheckResult(
         passed=rechecked,
         fixups=fixups,
@@ -250,7 +249,9 @@ def synthesize_fixups(
     )
 
 
-def validate_fixups(events: list[PhaseEvent], fixups: list[Fixup], n_outcome_vars: int) -> PhaseCheckResult:
+def validate_fixups(
+    events: list[PhaseEvent], fixups: list[Fixup], n_outcome_vars: int
+) -> PhaseCheckResult:
     """Validate that fixups cancel residual phase on all branches."""
     tracker = PhaseTracker(n_outcome_vars)
     for ev in events:
@@ -260,6 +261,13 @@ def validate_fixups(events: list[PhaseEvent], fixups: list[Fixup], n_outcome_var
     for fx in fixups:
         ovars = [fx.condition_bit] if fx.condition_bit is not None else []
         tracker.add(1, ovars)
-    ok = tracker.all_branches_zero() if n_outcome_vars <= 24 else tracker.sample_branches_zero(256, seed=3)[0]
-    return PhaseCheckResult(passed=ok, fixups=list(fixups),
-                            reason="zero residual phase" if ok else "residual phase remains")
+    ok = (
+        tracker.all_branches_zero()
+        if n_outcome_vars <= 24
+        else tracker.sample_branches_zero(256, seed=3)[0]
+    )
+    return PhaseCheckResult(
+        passed=ok,
+        fixups=list(fixups),
+        reason="zero residual phase" if ok else "residual phase remains",
+    )

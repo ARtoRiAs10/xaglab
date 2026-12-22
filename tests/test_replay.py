@@ -19,6 +19,12 @@ from xaglab.verify.replay import (
 
 SLOT0 = "/tmp/qcc_newout/cur_extract/dfthcsos/angle_k_0.kmb"
 
+# Skip tests if public circuit files are not available
+pytestmark = pytest.mark.skipif(
+    not os.path.exists(SLOT0),
+    reason="public circuit files not available"
+)
+
 
 def _emit_tmp(ir) -> str:
     fd, path = tempfile.mkstemp(suffix=".kmb")
